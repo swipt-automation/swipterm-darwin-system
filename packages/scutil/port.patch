@@ -1,0 +1,182 @@
+--- a/SystemConfiguration.fproj/SCNetworkConnectionPrivate.h
++++ b/SystemConfiguration.fproj/SCNetworkConnectionPrivate.h
+@@ -30 +30 @@
+-#if !TARGET_OS_SIMULATOR
++#if __has_include(<ne_session.h>)
+@@ -491 +491 @@
+-#if !TARGET_OS_SIMULATOR
++#if __has_include(<ne_session.h>)
+--- a/SystemConfiguration.fproj/SCNetworkReachabilityInternal.h
++++ b/SystemConfiguration.fproj/SCNetworkReachabilityInternal.h
+@@ -31 +30,0 @@
+-#include <CoreFoundation/CFRuntime.h>
+@@ -41 +39,0 @@
+-#include <network/private.h>
+@@ -72,0 +71,3 @@
++#if __has_include(<network/private.h>) && __has_include(<CoreFoundation/CFRuntime.h>)
++#include <CoreFoundation/CFRuntime.h>
++#include <network/private.h>
+@@ -117,0 +119 @@
++#endif
+@@ -148 +150 @@
+-				     flags != 0 ? ", " : "");
++				     flags != 0 ? "," : "");
+@@ -153 +155 @@
+-				     flags != 0 ? ", " : "");
++				     flags != 0 ? "," : "");
+@@ -158 +160 @@
+-				     flags != 0 ? ", " : "");
++				     flags != 0 ? "," : "");
+@@ -163 +165 @@
+-				     flags != 0 ? ", " : "");
++				     flags != 0 ? "," : "");
+@@ -168 +170 @@
+-				     flags != 0 ? ", " : "");
++				     flags != 0 ? "," : "");
+@@ -173 +175 @@
+-				     flags != 0 ? ", " : "");
++				     flags != 0 ? "," : "");
+@@ -178 +180 @@
+-				     flags != 0 ? ", " : "");
++				     flags != 0 ? "," : "");
+@@ -183 +185 @@
+-				     flags != 0 ? ", " : "");
++				     flags != 0 ? "," : "");
+@@ -188 +190 @@
+-		CFStringAppendFormat(str, NULL, CFSTR("WWAN%s"), flags != 0 ? ", " : "");
++		CFStringAppendFormat(str, NULL, CFSTR("WWAN%s"), flags != 0 ? "," : "");
+--- a/scutil.tproj/commands.c
++++ b/scutil.tproj/commands.c
+@@ -34,0 +35 @@
++#include <sysexits.h>
+@@ -134,3 +134,0 @@
+-	{ "n.signal",	1,	2,	do_notify_signal,	5,	2,
+-		" n.signal sig [pid]            : signal changes"				},
+-
+@@ -149,0 +148 @@
++#ifndef SCUTIL_READ_ONLY
+@@ -237,0 +237 @@
++#endif
+@@ -319,0 +320,10 @@
++
++static Boolean
++requires_write_access(const cmdInfo *command)
++{
++	void (*func)(int, char **) = command->func;
++	return func == do_add || func == do_set || func == do_remove || func == do_notify ||
++	       func == do_snapshot || func == do_prefs_lock || func == do_prefs_unlock ||
++	       func == do_prefs_apply || func == do_prefs_commit || func == do_prefs_set ||
++	       func == do_prefs_remove;
++}
+@@ -342,0 +353,4 @@
++			if (requires_write_access(&commands[i]) || (commands[i].func == do_prefs_open && argc)) {
++				SCPrint(TRUE, stderr, CFSTR("  %s: read-only network configuration\n"), cmd);
++				exit(EX_UNAVAILABLE);
++			}
+@@ -362 +376 @@
+-		if (commands[i].ctype < 0)  {
++		if (commands[i].ctype < 0 || requires_write_access(&commands[i]))  {
+--- a/scutil.tproj/nc.c
++++ b/scutil.tproj/nc.c
+@@ -789,0 +790 @@
++#if !defined(SCUTIL_READ_ONLY)
+@@ -975,0 +977 @@
++#endif
+@@ -1017 +1019 @@
+-#if !TARGET_OS_IPHONE
++#if !TARGET_OS_IPHONE && !defined(SCUTIL_READ_ONLY)
+@@ -1156,0 +1159 @@
++#ifndef SCUTIL_READ_ONLY
+@@ -1190,0 +1194 @@
++#endif
+@@ -1205 +1208,0 @@
+-	{ "enablevpn",		nc_enablevpn	},
+@@ -1208,3 +1210,0 @@
+-	{ "ondemand",		nc_ondemand	},
+-	{ "resume",		nc_resume	},
+-	{ "select",		nc_select	},
+@@ -1212 +1211,0 @@
+-	{ "start",		nc_start	},
+@@ -1215,3 +1213,0 @@
+-	{ "stop",		nc_stop		},
+-	{ "suspend",		nc_suspend	},
+-	{ "trigger",		nc_trigger	},
+--- a/scutil.tproj/prefs.c
++++ b/scutil.tproj/prefs.c
+@@ -42 +42 @@
+-#include "SCNetworkConfigurationInternal.h"
++extern Boolean __SCNetworkInterfaceSetDisableUntilNeededValue(SCNetworkInterfaceRef, CFTypeRef);
+@@ -155 +155 @@
+-	if (geteuid() != 0) {
++	if (geteuid() != 0 && !SCUTIL_READ_ONLY) {
+--- a/scutil.tproj/scutil.c
++++ b/scutil.tproj/scutil.c
+@@ -325 +325 @@
+-	SCPrint(TRUE, stderr, CFSTR("usage: %s\n"), command);
++	SCPrint(TRUE, stderr, CFSTR("usage: %s (read-only)\n"), command);
+@@ -328 +328 @@
+-	SCPrint(TRUE, stderr, CFSTR("   or: %s --prefs [preference-file]\n"), command);
++	SCPrint(TRUE, stderr, CFSTR("   or: %s --prefs\n"), command);
+@@ -341,3 +341 @@
+-	SCPrint(TRUE, stderr, CFSTR("   or: %s --set pref [newval]\n"), command);
+-	SCPrint(TRUE, stderr, CFSTR("   or: %s --get filename path key  \n"), command);
+-	SCPrint(TRUE, stderr, CFSTR("\tpref\tdisplay (or set) the specified preference.  Valid preferences\n"));
++	SCPrint(TRUE, stderr, CFSTR("\tpref\tdisplay the specified preference.  Valid preferences\n"));
+@@ -346,2 +343,0 @@
+-	SCPrint(TRUE, stderr, CFSTR("\tnewval\tNew preference value to be set.  If not specified,\n"));
+-	SCPrint(TRUE, stderr, CFSTR("\t\tthe new value will be read from standard input.\n"));
+@@ -363,2 +359,2 @@
+-		SCPrint(TRUE, stderr, CFSTR("   or: %s --log IPMonitor [off|on]\n"), command);
+-		SCPrint(TRUE, stderr, CFSTR("\tmanage logging.\n"));
++		SCPrint(TRUE, stderr, CFSTR("   or: %s --log IPMonitor\n"), command);
++		SCPrint(TRUE, stderr, CFSTR("\tshow logging.\n"));
+@@ -367,2 +363,2 @@
+-		SCPrint(TRUE, stderr, CFSTR("   or: %s --disable-until-needed <interfaceName> [on|off ]\n"), command);
+-		SCPrint(TRUE, stderr, CFSTR("\tmanage secondary interface demand.\n"));
++		SCPrint(TRUE, stderr, CFSTR("   or: %s --disable-until-needed <interfaceName>\n"), command);
++		SCPrint(TRUE, stderr, CFSTR("\tshow secondary interface demand.\n"));
+@@ -373,2 +369,2 @@
+-	SCPrint(TRUE, stderr, CFSTR("   or: %s --allow-new-interfaces [off|on]\n"), command);
+-	SCPrint(TRUE, stderr, CFSTR("\tmanage new interface creation with screen locked.\n"));
++	SCPrint(TRUE, stderr, CFSTR("   or: %s --allow-new-interfaces\n"), command);
++	SCPrint(TRUE, stderr, CFSTR("\tshow new interface creation with screen locked.\n"));
+@@ -376,6 +371,0 @@
+-
+-	if (getenv("ENABLE_EXPERIMENTAL_SCUTIL_COMMANDS")) {
+-		SCPrint(TRUE, stderr, CFSTR("\n"));
+-		SCPrint(TRUE, stderr, CFSTR("   or: %s --net\n"), command);
+-		SCPrint(TRUE, stderr, CFSTR("\tmanage network configuration.\n"));
+-	}
+@@ -509,6 +499,2 @@
+-			} else if (strcmp(longopts[opti].name, "user") == 0) {
+-				username = CFStringCreateWithCString(NULL, optarg, kCFStringEncodingUTF8);
+-			} else if (strcmp(longopts[opti].name, "password") == 0) {
+-				password = CFStringCreateWithCString(NULL, optarg, kCFStringEncodingUTF8);
+-			} else if (strcmp(longopts[opti].name, "secret") == 0) {
+-				sharedsecret = CFStringCreateWithCString(NULL, optarg, kCFStringEncodingUTF8);
++			} else {
++				usage(prog);
+@@ -526,0 +513,6 @@
++	}
++
++	if (set || renew || doSnap || doNet || (get && argc) || (doPrefs && argc) ||
++	    (argc && (log || allowNewInterfaces)) || (disableUntilNeeded && argc > 1)) {
++		fprintf(stderr, "scutil: only read-only access to system network configuration is available\n");
++		return EX_UNAVAILABLE;
+@@ -585 +577 @@
+-		SCPrint(TRUE, stdout, CFSTR("Error: 0x%08x %d %s\n"),
++		SCPrint(TRUE, stdout, CFSTR("Error: 0x%08d %d %s\n"),
+@@ -662,0 +655 @@
++#ifndef SCUTIL_READ_ONLY
+@@ -674 +667,3 @@
+-	} else if (doPrefs) {
++	} else
++#endif
++	if (doPrefs) {
+--- a/scutil.tproj/tests.c
++++ b/scutil.tproj/tests.c
+@@ -44 +43,0 @@
+-#include <netdb_async.h>
+@@ -437 +436 @@
+-	str = __SCNetworkReachabilityCopyFlags(flags, CFSTR("flags = "), _sc_debug);
++	str = __SCNetworkReachabilityCopyFlags(flags, _sc_debug ? CFSTR("flags = ") : NULL, _sc_debug);

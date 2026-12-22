@@ -1,0 +1,67 @@
+--- a/cmd/dtrace/dtrace.c
++++ b/cmd/dtrace/dtrace.c
+@@ -50 +49,0 @@
+-#include <pthread/qos_private.h>
+@@ -53,2 +51,0 @@
+-
+-#include <System/sys/csr.h>
+@@ -1085,5 +1081,0 @@
+-	err = pthread_set_fixedpriority_self();
+-	if (err) {
+-		notice("could not set thread scheduling priority to fixed");
+-	}
+-
+@@ -1202,8 +1194,4 @@
+-#if DTRACE_TARGET_APPLE_MAC
+-				if (csr_check(CSR_ALLOW_UNRESTRICTED_DTRACE) != 0 && csr_check(CSR_ALLOW_APPLE_INTERNAL) != 0) {
+-					fatal("system integrity protection restricts the use of anonymous tracing");
+-				}
+-#endif /* DTRACE_TARGET_APPLE_MAC */
+-				g_mode = DMODE_ANON;
+-				g_exec = 0;
+-				mode++;
++			case 'c':
++			case 'p':
++			case 'W':
++				fatal("-%c is unavailable during header generation\n", c);
+@@ -1300,5 +1288,3 @@
+-#if DTRACE_TARGET_APPLE_MAC
+-	if (g_mode != DMODE_HEADER && csr_check(CSR_ALLOW_UNRESTRICTED_DTRACE) != 0) {
+-		notice("system integrity protection is on, some features will not be available\n");
+-	}
+-#endif /* DTRACE_TARGET_APPLE_MAC */
++	if (g_mode != DMODE_HEADER || g_grabanon)
++		fatal("only header generation (-h) is supported\n");
++	g_oflags |= DTRACE_O_NOSYS;
+--- a/lib/libdtrace/apple/dt_module_apple.c
++++ b/lib/libdtrace/apple/dt_module_apple.c
+@@ -10,0 +11 @@
++#include <sys/kas_info.h>
+@@ -16 +16,0 @@
+-#include <sys/kas_info.h>
+--- a/lib/libdtrace/apple/dt_provider_apple.c
++++ b/lib/libdtrace/apple/dt_provider_apple.c
+@@ -10,2 +9,0 @@
+-#elif DTRACE_TARGET_APPLE_MAC
+-#include <sys/csr.h>
+@@ -39,3 +37 @@
+-	if (csr_check(CSR_ALLOW_UNRESTRICTED_DTRACE) != 0) {
+-		return EDT_PROBERESTRICTED;
+-	}
++	return EDT_PROBERESTRICTED;
+--- a/lib/libdtrace/common/dt_proc.c
++++ b/lib/libdtrace/common/dt_proc.c
+@@ -92,0 +93 @@
++extern int pid_resume(int);
+--- a/lib/libproc/libproc.c
++++ b/lib/libproc/libproc.c
+@@ -38,0 +39,3 @@
++#include <sys/fasttrap_isa.h>
++
++#if DTRACE_USE_CORESYMBOLICATION && DTRACE_TARGET_APPLE_MAC
+@@ -40,3 +42,0 @@
+-#include <sys/fasttrap_isa.h>
+-
+-#if DTRACE_TARGET_APPLE_MAC
+@@ -49 +48,0 @@
+-#include "libproc_internal.h"
