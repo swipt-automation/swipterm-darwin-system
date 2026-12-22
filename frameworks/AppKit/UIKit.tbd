@@ -1,0 +1,8 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ arm64-macos ]
+install-name: '@host/System/Library/Frameworks/UIKit.framework/UIKit'
+exports:
+  - targets: [ arm64-macos ]
+    objc-classes: [ UIColor, NSColor ]
+...

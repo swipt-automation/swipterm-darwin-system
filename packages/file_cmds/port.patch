@@ -1,0 +1,22 @@
+--- a/file_cmds.xcodeproj/project.pbxproj
++++ b/file_cmds.xcodeproj/project.pbxproj
+@@ -967,8 +967,8 @@
+ 			isa = PBXContainerItemProxy;
+ 			containerPortal = FCB1BDAF14B645D00070FACB /* Project object */;
+ 			proxyType = 1;
+-			remoteGlobalIDString = FC8A8BAC14B648EF001B97AD;
+-			remoteInfo = rm;
++			remoteGlobalIDString = FC8A8B2414B648E5001B97AD;
++			remoteInfo = compress;
+ 		};
+ 		FC8A8CD214B67BFD001B97AD /* PBXContainerItemProxy */ = {
+ 			isa = PBXContainerItemProxy;
+@@ -4620,7 +4620,7 @@
+ 		};
+ 		FC8A8CC914B65F92001B97AD /* PBXTargetDependency */ = {
+ 			isa = PBXTargetDependency;
+-			target = FC8A8BAC14B648EF001B97AD /* rm */;
++			target = FC8A8B2414B648E5001B97AD /* compress */;
+ 			targetProxy = FC8A8CCA14B65F92001B97AD /* PBXContainerItemProxy */;
+ 		};
+ 		FC8A8CD314B67BFD001B97AD /* PBXTargetDependency */ = {

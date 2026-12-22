@@ -1,0 +1,22 @@
+--- a/openrsync/main.c
++++ b/openrsync/main.c
+@@ -46,7 +46,7 @@
+ #include "zlib/zlib.h"
+ 
+ #ifdef __APPLE__
+-#include <os/variant_private.h>
++extern _Bool os_variant_has_internal_content(const char *);
+ 
+ #define	RSYNC_SUBSYSTEM	"com.apple.rsync"
+ #endif
+--- a/rsync.xcodeproj/project.pbxproj
++++ b/rsync.xcodeproj/project.pbxproj
+@@ -1419,7 +1419,7 @@
+ 				2A96BF7F29A333AA00F1705B /* OS License */,
+ 				2A96BEEB29A3261200F1705B /* Sources */,
+ 				2A96BF2129A3261200F1705B /* Frameworks */,
+-				2A7979CA2CC89658001B405A /* ShellScript */,
++				
+ 			);
+ 			buildRules = (
+ 			);

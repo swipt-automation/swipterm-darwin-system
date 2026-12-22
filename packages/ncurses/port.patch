@@ -1,0 +1,10 @@
+--- a/ncurses/ncurses/modules
++++ b/ncurses/ncurses/modules
+@@ -31,6 +31,7 @@
+ #
+ 
+ @ base
++nc_abi	lib	$(base)	$(HEADER_DEPS)
+ # Library objects
+ hardscroll	lib		$(serial)	$(HEADER_DEPS)
+ hashmap		lib		$(serial)	$(HEADER_DEPS)

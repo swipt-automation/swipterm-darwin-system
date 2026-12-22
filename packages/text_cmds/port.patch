@@ -1,0 +1,11 @@
+--- a/text_cmds.xcodeproj/project.pbxproj
++++ b/text_cmds.xcodeproj/project.pbxproj
+@@ -6721,7 +6721,7 @@
+ 				INSTALL_PATH = /sbin;
+ 				OTHER_LDFLAGS = "-lmd";
+ 				"OTHER_LDFLAGS[sdk=macosx*]" = (
+-					"-lCrashReporterClient",
++					
+ 					"-lmd",
+ 				);
+ 				PRODUCT_NAME = "$(TARGET_NAME)";

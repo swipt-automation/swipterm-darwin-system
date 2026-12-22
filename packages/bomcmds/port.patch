@@ -1,0 +1,79 @@
+--- a/src/lsbom/lsbom.c
++++ b/src/lsbom/lsbom.c
+@@ -300 +300,4 @@
+-                if (bom_pathrec_decode(prb, prl, &row.pr) != 0)
++                if (prl == 4) {
++                    memset(&row.pr, 0, sizeof(row.pr));
++                    row.pr.path_type = prb[0];
++                } else if (bom_pathrec_decode(prb, prl, &row.pr) != 0) {
+@@ -301,0 +305 @@
++                }
+@@ -504 +508 @@
+-    if (o->s) {
++    if (o->s || (!v.valid && !o->have_params)) {
+--- a/src/mkbom/mkbom.c
++++ b/src/mkbom/mkbom.c
+@@ -26,2 +26,2 @@
+-            "Usage: mkbom [-h] [-s] [-l lang ...] directory bom\n"
+-            "       mkbom [-s] [-l lang ...] -i filelist bom\n"
++            "Usage: mkbom [-h] [-s] directory bom\n"
++            "       mkbom [-s] -i filelist bom\n"
+@@ -30,7 +30 @@
+-            "    -s              create a path-only bom (not valid with -l)\n"
+-            "    -l lang         keep only the named language packs, dropping\n"
+-            "                    every other <lang>.lproj subtree (repeatable;\n"
+-            "                    re-encodes the full bom through the framework\n"
+-            "                    langFilter).  LibreDarwin extension -- Apple's\n"
+-            "                    own langFilter only touches its internal\n"
+-            "                    variant table, not .lproj trees\n"
++            "    -s              create a path-only bom\n"
+@@ -471 +465 @@
+-            if (strchr(s, '\t') != NULL || strchr(s, ' ') != NULL) {
++            if (strchr(s, '\t') != NULL) {
+@@ -488,0 +483,2 @@
++            if (r == 0 && paths[n - 1].parent != 0)
++                paths[paths[n - 1].parent - 1].type = BM_TYPE_DIR;
+@@ -537,2 +532,0 @@
+-    char **langs = NULL;          /* -l values, in order */
+-    size_t nlangs = 0, clangs = 0;
+@@ -540 +534 @@
+-    while ((ch = getopt(argc, argv, "hsi:l:")) != -1) {
++    while ((ch = getopt(argc, argv, "hsi:")) != -1) {
+@@ -550,12 +543,0 @@
+-            break;
+-        case 'l':
+-            if (nlangs == clangs) {
+-                clangs = clangs ? clangs * 2 : 4;
+-                char **nl = realloc(langs, clangs * sizeof *langs);
+-                if (nl == NULL) {
+-                    fprintf(stderr, "mkbom: out of memory\n");
+-                    return 1;
+-                }
+-                langs = nl;
+-            }
+-            langs[nlangs++] = (char *)optarg;
+@@ -571,12 +552,0 @@
+-    if (simplified && nlangs > 0) {
+-        /* Path-only records are 4-byte stubs; the langFilter re-encode needs
+-         * full 31+-byte records, so the combination cannot work.  Fail loudly
+-         * rather than let the re-encode blow up mid-way.  Apple's -l has no
+-         * such pairing (its langFilter ignores .lproj entirely); this is a
+-         * LibreDarwin-extension guard. */
+-        fprintf(stderr, "mkbom: -l cannot be used with -s "
+-                        "(language pruning requires a full bom)\n");
+-        free(langs);
+-        return 1;
+-    }
+-
+@@ -612,5 +581,0 @@
+-        if (nlangs > 0 && prune_langs(argv[0], argv[0], langs, nlangs) != 0) {
+-            fprintf(stderr, "mkbom: %s: language prune failed\n", argv[0]);
+-            return 1;
+-        }
+-        free(langs);
+@@ -641,5 +605,0 @@
+-    if (nlangs > 0 && prune_langs(argv[1], argv[1], langs, nlangs) != 0) {
+-        fprintf(stderr, "mkbom: %s: language prune failed\n", argv[1]);
+-        return 1;
+-    }
+-    free(langs);
