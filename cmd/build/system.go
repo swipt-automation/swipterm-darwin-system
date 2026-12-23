@@ -49,9 +49,11 @@ var systemSymlinks = map[string]string{
 	"tmp":                   "private/tmp",
 	"var":                   "private/var",
 	"private/var/select/sh": "/bin/bash",
-	"usr/bin/open":          "../local/bin/open",
-	"usr/bin/pbcopy":        "../local/bin/pbcopy",
-	"usr/bin/pbpaste":       "../local/bin/pbpaste",
+	// macOS has a program here that executes the selected shell, which takes as long as another process.
+	"bin/sh":          "../private/var/select/sh",
+	"usr/bin/open":    "../local/bin/open",
+	"usr/bin/pbcopy":  "../local/bin/pbcopy",
+	"usr/bin/pbpaste": "../local/bin/pbpaste",
 	"System/Applications/Swipterm Browser.app/Contents/MacOS/open": "/usr/local/bin/open",
 	"System/Library/CoreServices/.SystemVersionPlatform.plist":     "SystemVersion.plist",
 	// Homebrew relocates the shebangs of its bottles to the versioned path.

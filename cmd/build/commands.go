@@ -187,8 +187,8 @@ var commands = []pkg{
 	{
 		name:   "dash",
 		source: archiveSource("dash-0.5.13.6", "http://gondor.apana.org.au/~herbert/dash/files/dash-0.5.13.6.tar.gz", "26aac476f476cef391c600cb064417d82a5465d8fc7c4fd56158c276e86538c1"),
-		build:  steps(autotools("--prefix=/usr", "--bindir=/bin"), compile("bin/sh", "sh.c")),
-		ship:   []string{"bin/dash", "bin/sh"},
+		build:  autotools("--prefix=/usr", "--bindir=/bin"),
+		ship:   []string{"bin/dash"},
 	},
 	{
 		name:   "ditto",
