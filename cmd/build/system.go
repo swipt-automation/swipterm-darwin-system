@@ -187,7 +187,7 @@ func (b *builder) writeSystem() error {
 	if err != nil {
 		return err
 	}
-	return s.write(b.version, time.Unix(b.epoch, 0))
+	return s.writeSwiftPackage(time.Unix(b.epoch, 0))
 }
 
 func (s *system) add(name string, e *entry) error {

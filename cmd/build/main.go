@@ -1,7 +1,6 @@
 package main
 
 import (
-	"flag"
 	"log"
 	"os"
 	"os/exec"
@@ -25,7 +24,6 @@ const (
 )
 
 type builder struct {
-	version    string
 	repository string
 	work       string
 	sdk        string
@@ -40,20 +38,15 @@ type builder struct {
 }
 
 func main() {
-	version := flag.String("version", "", "version of the packages to build")
-	flag.Parse()
-	err := run(*version, flag.Args())
+	err := run(os.Args[1:])
 	if err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(version string, names []string) error {
+func run(names []string) error {
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
 		return E.New("darwin system builds on darwin/arm64")
-	}
-	if version == "" {
-		return E.New("missing -version")
 	}
 	for _, name := range names {
 		if !slices.ContainsFunc(packages, func(p pkg) bool { return p.name == name }) {
@@ -64,7 +57,6 @@ func run(version string, names []string) error {
 	if err != nil {
 		return err
 	}
-	b.version = version
 	err = b.fetchSources()
 	if err != nil {
 		return err

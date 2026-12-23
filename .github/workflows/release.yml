@@ -39,22 +39,20 @@ jobs:
           sudo xcode-select --switch "$XCODE"
 
       - name: Build
+        run: go run ./cmd/build
+
+      - name: Publish
         run: |
           DAY=$(date -u +%Y%m%d)
           LATEST=$(git ls-remote --tags --refs origin "refs/tags/0.1.$DAY*" | sed 's|.*\.||' | sort | tail -1)
           VERSION=0.1.$((${LATEST:-${DAY}00} + 1))
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          go run ./cmd/build -version "$VERSION"
-
-      - name: Publish
-        run: |
-          gh release create "$VERSION" build/*.deb build/metadata.json \
-            --target "$GITHUB_SHA" --title "$VERSION" --notes "darwin system $(git rev-parse --short HEAD)"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          cp LICENSE README.md build/SwiptermDarwinSystem/
+          export GIT_INDEX_FILE="$RUNNER_TEMP/SwiptermDarwinSystem.index"
+          git --work-tree=build/SwiptermDarwinSystem add --force .gitattributes LICENSE README.md Package.swift Sources
+          PACKAGE=$(git commit-tree "$(git write-tree)" -p "$GITHUB_SHA" -m "Release SwiptermDarwinSystem $VERSION")
+          git push origin "$PACKAGE:refs/tags/$VERSION"
+          gh release create "$VERSION" --verify-tag --title "$VERSION" --notes "SwiptermDarwinSystem $(git rev-parse --short HEAD)"
         env:
           GH_TOKEN: ${{ github.token }}
-
-  packages:
-    needs: release
-    uses: swipt-automation/Swipterm/.github/workflows/update-packages.yml@main
-    secrets:
-      PACKAGES_DEPLOY_KEY: ${{ secrets.PACKAGES_DEPLOY_KEY }}

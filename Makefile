@@ -1,7 +1,7 @@
 .PHONY: all clean fmt lint
 
 all:
-	go run ./cmd/build -version $(VERSION)
+	go run ./cmd/build
 
 clean:
 	rm -rf build
