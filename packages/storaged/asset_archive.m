@@ -47,8 +47,8 @@ static bool verify_catalog(NSArray<NSString *> *parts, NSArray *chain) {
         return false;
     }
     SecTrustSetNetworkFetchAllowed(trust, false);
-    bool valid = !SecTrustSetAnchorCertificates(trust, SecTrustGetAppleAnchors()) &&
-                 SecTrustEvaluateWithError(trust, NULL);
+    bool valid =
+        !SecTrustSetAnchorCertificates(trust, SecTrustGetAppleAnchors()) && SecTrustEvaluateWithError(trust, NULL);
     NSArray *path = valid ? CFBridgingRelease(SecTrustCopyCertificateChain(trust)) : nil;
     CFRelease(trust);
     if (!path.count) {

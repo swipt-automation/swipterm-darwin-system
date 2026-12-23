@@ -18,8 +18,20 @@ static uint64_t number(const char *name) {
     return sysctlbyname(name, &value, &size, nullptr, 0) == 0 ? value : 0;
 }
 
+static CFStringRef copy_product_name(void) {
+    io_registry_entry_t product = IORegistryEntryFromPath(MACH_PORT_NULL, "IODeviceTree:/product");
+    CFDataRef name = IORegistryEntryCreateCFProperty(product, CFSTR("product-name"), nullptr, 0);
+    IOObjectRelease(product);
+    if (name == nullptr) {
+        return nullptr;
+    }
+    CFStringRef text = CFStringCreateWithCString(nullptr, (const char *)CFDataGetBytePtr(name), kCFStringEncodingUTF8);
+    CFRelease(name);
+    return text;
+}
+
 SWIPTERM_EXPORT CFStringRef ASI_CopyComputerModelName(unsigned format) {
-    return format ? copy_text("hw.model") : CFSTR("MacBook Air");
+    return format ? copy_text("hw.model") : copy_product_name();
 }
 
 SWIPTERM_EXPORT CFStringRef ASI_CopyCurrentCPUDescription(void) {
