@@ -52,10 +52,13 @@ func (b *builder) writeHostStub(directory string, installName string) (string, e
 
 // writeExports writes the list of symbols that macOS's own build of a library exports into directory and returns its
 // path.
-func (b *builder) writeExports(directory string, name string, installName string) (string, error) {
+func (b *builder) writeExports(directory string, name string, installName string, omit ...string) (string, error) {
 	exports, err := macOSExports(installName)
 	if err != nil {
 		return "", err
+	}
+	for _, symbol := range omit {
+		delete(exports, symbol)
 	}
 	path := filepath.Join(directory, name)
 	return path, os.WriteFile(path, []byte(strings.Join(slices.Sorted(maps.Keys(exports)), "\n")+"\n"), 0o644)

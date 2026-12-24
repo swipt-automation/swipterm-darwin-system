@@ -41,6 +41,11 @@ SWIPTERM_EXPORT void cryptex_attr_set_mount_flags(SwiptermComponentAttributes *a
     attributes.mountFlags = flags;
 }
 
+SWIPTERM_EXPORT int cryptex_identity_set_host_identity(void *identity) {
+    (void)identity;
+    return ENOTSUP;
+}
+
 SWIPTERM_EXPORT id cryptex_bundle_create_with_directory(int *directory, uint64_t flags) NS_RETURNS_RETAINED {
     if (!directory || *directory < 0 || flags) {
         return nil;

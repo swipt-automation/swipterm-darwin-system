@@ -384,6 +384,12 @@ SWIPTERM_EXPORT
     return request;
 }
 
+- (BOOL)authorizeForRight:(const char *)right allowingInteraction:(BOOL)interaction {
+    (void)right;
+    (void)interaction;
+    return YES;
+}
+
 - (BOOL)performPreflightCheckReturningError:(NSError **)error {
     if (!_packages.count || !_destination.isAbsolutePath) {
         return fail(error, EINVAL, @"Invalid installation destination");

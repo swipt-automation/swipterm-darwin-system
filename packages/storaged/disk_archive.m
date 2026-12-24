@@ -125,8 +125,28 @@ static int archive_tool(NSString *source, bool list, int (^consume)(FILE *)) {
     return result ?: (status ? EIO : 0);
 }
 
+static bool number(NSString *text, uint64_t *value) {
+    const char *start = text.UTF8String;
+    if (!start || *start < '0' || *start > '9') {
+        return false;
+    }
+    errno = 0;
+    char *end;
+    *value = strtoull(start, &end, 10);
+    return !errno && !*end;
+}
+
+// 7-Zip prints trailing "Warnings: N" / "Errors: N" summary lines after the last record.
+static bool listing_summary(NSString *text) {
+    NSString *prefix = [text hasPrefix:@"Warnings: "] ? @"Warnings: "
+                       : [text hasPrefix:@"Errors: "] ? @"Errors: "
+                                                      : nil;
+    uint64_t count;
+    return prefix && number([text substringFromIndex:prefix.length], &count);
+}
+
 static int read_listing(FILE *reader, NSMutableArray *records, bool *hfs) {
-    bool listing = false, supported = false;
+    bool listing = false, ended = false, supported = false;
     NSMutableDictionary *fields = nil;
     size_t length;
     char *line;
@@ -151,6 +171,10 @@ static int read_listing(FILE *reader, NSMutableArray *records, bool *hfs) {
                 [records addObject:fields];
             }
             fields = nil;
+        } else if (!fields && listing_summary(text)) {
+            ended = true;
+        } else if (ended) {
+            return EINVAL;
         } else {
             NSRange split = [text rangeOfString:@" = "];
             if (split.location == NSNotFound || !split.location) {
@@ -173,17 +197,6 @@ static int read_listing(FILE *reader, NSMutableArray *records, bool *hfs) {
         return EINVAL;
     }
     return supported ? 0 : ENOTSUP;
-}
-
-static bool number(NSString *text, uint64_t *value) {
-    const char *start = text.UTF8String;
-    if (!start || *start < '0' || *start > '9') {
-        return false;
-    }
-    errno = 0;
-    char *end;
-    *value = strtoull(start, &end, 10);
-    return !errno && !*end;
 }
 
 static mode_t file_mode(NSString *text) {

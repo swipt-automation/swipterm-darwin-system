@@ -133,6 +133,7 @@ var libraries = []pkg{
 		// curl and Security.framework link the libraries statically.
 		ship: []string{"usr/bin/openssl", "private/etc/ssl/cert.pem", "private/etc/ssl/certs/", "private/etc/ssl/*.cnf"},
 	},
+	libreSSL22,
 	libreSSL28,
 	{
 		name:   "libxml2",
@@ -174,7 +175,24 @@ func installDependency(b *builder, directory string, root string) error {
 	return b.command(root, nil, "/bin/sh", "-ec", `mkdir -p "$0/lib"; cp -R usr/include "$0"; cp usr/lib/*.a "$0/lib"`, b.deps)
 }
 
-// The libraries that programs built for macOS's own LibreSSL link.
+// MobileDevice still links the LibreSSL 2.2 ABI, including libcrypto's exports of arc4random and arc4random_buf.
+var libreSSL22 = pkg{
+	name:   "libressl-2.2",
+	source: gitSource("libressl-portable-2.2.9", "https://github.com/libressl/portable.git", "9ce9c4d2e8e0190e47d22c8d5ab820babe830a29"),
+	grafts: []graft{{gitSource("libressl-openbsd-2.2.9", "https://github.com/libressl/openbsd.git", "809294d5e45b821403c487bd614cabe8f89fb8af"), "", "openbsd"}},
+	build: func(b *builder, directory string, root string) error {
+		return steps(
+			execute("/bin/sh", "-ec", `sed -n '/^# setup source paths/,/^# copy manpages/p' update.sh | /bin/sh -e`),
+			execute("cmake", "-S", ".", "-B", "obj", "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
+				"-DCMAKE_C_COMPILER="+b.cc, "-DCMAKE_C_FLAGS="+strings.Join(b.cflags, " ")),
+			execute("cmake", "--build", "obj", "--target", "crypto", "ssl", "--parallel", b.jobs),
+			libreSSLLibrary("crypto", 35, "-Wl,-alias,_X509_verify_cert,_X509_verify_cert_orig", "-Wl,-reexported_symbols_list,random.exp"),
+			libreSSLLibrary("ssl", 35, filepath.Join(root, "usr/lib/libcrypto.35.dylib")),
+		)(b, directory, root)
+	},
+	ship: []string{"usr/lib/*.dylib"},
+}
+
 var libreSSL28 = pkg{
 	name:   "libressl-2.8",
 	source: gitSource("libressl-portable-2.8.3", "https://github.com/libressl/portable.git", "e9a8c2d292d665e481322f9c8c10c96753299705"),
@@ -188,24 +206,33 @@ var libreSSL28 = pkg{
 				"-DCMAKE_C_COMPILER="+b.cc, "-DCMAKE_C_FLAGS="+strings.Join(b.cflags, " ")),
 			execute("cmake", "--build", "obj", "--target", "crypto", "ssl", "tls", "--parallel", b.jobs),
 			// Apple exports the original LibreSSL entry points under legacy names alongside its CommonCrypto versions.
-			libreSSL28Library("crypto", 44, "-Wl,-alias,_SHA256_Init,_SHA256_Init_legacy", "-Wl,-alias,_SHA256_Transform,_SHA256_Transform_legacy"),
-			libreSSL28Library("ssl", 46, filepath.Join(root, "usr/lib/libcrypto.44.dylib")),
-			libreSSL28Library("tls", 18, filepath.Join(root, "usr/lib/libcrypto.44.dylib"), filepath.Join(root, "usr/lib/libssl.46.dylib")),
+			libreSSLLibrary("crypto", 44, "-Wl,-alias,_SHA256_Init,_SHA256_Init_legacy", "-Wl,-alias,_SHA256_Transform,_SHA256_Transform_legacy"),
+			libreSSLLibrary("ssl", 46, filepath.Join(root, "usr/lib/libcrypto.44.dylib")),
+			libreSSLLibrary("tls", 18, filepath.Join(root, "usr/lib/libcrypto.44.dylib"), filepath.Join(root, "usr/lib/libssl.46.dylib")),
 		)(b, directory, root)
 	},
 	ship: []string{"usr/lib/*.dylib"},
 }
 
-func libreSSL28Library(name string, major int, arguments ...string) recipe {
+func libreSSLLibrary(name string, major int, arguments ...string) recipe {
 	installName := "/usr/lib/lib" + name + "." + strconv.Itoa(major) + ".dylib"
 	version := strconv.Itoa(major + 1)
+	current := version + ".1"
+	var omit []string
+	if major == 35 {
+		current = version
+		if name == "crypto" {
+			// Only Apple's libcrypto integrates TrustEvaluationAgent.
+			omit = []string{"_X509_TEA_is_enabled", "_X509_TEA_set_state"}
+		}
+	}
 	return func(b *builder, directory string, root string) error {
-		exports, err := b.writeExports(directory, name+".exports", installName)
+		exports, err := b.writeExports(directory, name+".exports", installName, omit...)
 		if err != nil {
 			return err
 		}
 		return compile(installName, slices.Concat([]string{
-			"-dynamiclib", "-install_name", installName, "-current_version", version + ".1", "-compatibility_version", version,
+			"-dynamiclib", "-install_name", installName, "-current_version", current, "-compatibility_version", version,
 			"-Wl,-dead_strip,-fatal_warnings", "-Wl,-force_load,obj/" + name + "/lib" + name + ".a", "-Wl,-exported_symbols_list," + exports,
 		}, arguments)...)(b, directory, root)
 	}

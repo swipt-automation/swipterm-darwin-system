@@ -37,6 +37,9 @@ static inline const char *host_cpath(const char *guest, bool follow, char host[P
 // Writes the guest path when visible and the original host path otherwise.
 bool swipterm_path_to_guest(const char *host, char guest[PATH_MAX]);
 
+// Whether the guest loader has mapped this host library. Older runners do not expose their mappings.
+bool swipterm_host_library_is_mapped(const char *host_executable) __attribute__((weak_import));
+
 // Shows the directory `source` read-only at `path`, as the volume `device` of `owner`. Only for root.
 int swipterm_mount(const char *source, const char *path, uid_t owner, dev_t device);
 // unmount(2) that tells which process keeps the volume busy.

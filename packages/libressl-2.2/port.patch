@@ -1,0 +1,9 @@
+--- a/ssl/CMakeLists.txt
++++ b/ssl/CMakeLists.txt
+@@ -1,3 +1,6 @@
++# macOS libcrypto.35 does not export EVP_idea_cbc.
++add_definitions(-DOPENSSL_NO_IDEA)
++
+ include_directories(
+ 	.
+ 	../include

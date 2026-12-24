@@ -63,7 +63,7 @@ void process_init(void) {
 
 // MARK: - Bundles
 
-static IMP bundle_executable_path;
+static IMP bundle_root_path, bundle_executable_path;
 
 static CFBundleRef cf_bundle(NSBundle *bundle);
 
@@ -106,6 +106,15 @@ static bool is_main_bundle(id bundle) {
     return bundle == main_bundle();
 }
 
+static bool visible_bundle(NSBundle *bundle) {
+    NSString *root = ((NSString * (*)(id, SEL)) bundle_root_path)(bundle, @selector(bundlePath));
+    if (is_main_bundle(bundle) || visible_bundle_root(root.UTF8String)) {
+        return true;
+    }
+    NSString *executable = ((NSString * (*)(id, SEL)) bundle_executable_path)(bundle, @selector(executablePath));
+    return mapped_bundle_executable(executable.UTF8String);
+}
+
 // Accessors that return a path or an array of paths.
 static void bundle_hook_path(SEL selector) {
     hook(NSBundle.class, selector, false, ^id(IMP original) {
@@ -132,13 +141,21 @@ static void register_image_bundles(void) {
 
 void bundles_init(void) {
     Class bundle = NSBundle.class;
+    bundle_root_path = method_getImplementation(class_getInstanceMethod(bundle, @selector(bundlePath)));
     bundle_executable_path = method_getImplementation(class_getInstanceMethod(bundle, @selector(executablePath)));
     for (NSString *name in @[ @"allFrameworks", @"allBundles" ]) {
         SEL selector = NSSelectorFromString(name);
         hook(bundle, selector, true, ^id(IMP original) {
             return ^NSArray *(id self) {
                 register_image_bundles();
-                return ((NSArray * (*)(id, SEL)) original)(self, selector);
+                NSArray *bundles = ((NSArray * (*)(id, SEL)) original)(self, selector);
+                NSMutableArray *result = [NSMutableArray arrayWithCapacity:bundles.count];
+                for (NSBundle *candidate in bundles) {
+                    if (visible_bundle(candidate)) {
+                        [result addObject:candidate];
+                    }
+                }
+                return result.copy;
             };
         });
     }

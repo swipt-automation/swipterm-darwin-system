@@ -367,6 +367,28 @@ static CFBundleRef copy_image_bundle(uint32_t index) {
     return bundle;
 }
 
+static bool visible_bundle(CFBundleRef bundle) {
+    if (is_main(bundle)) {
+        return true;
+    }
+    char path[PATH_MAX];
+    CFURLRef root = HOST(CFBundleCopyBundleURL)(bundle);
+    bool found = root != nullptr && HOST(CFURLGetFileSystemRepresentation)(root, true, (UInt8 *)path, sizeof(path));
+    if (root != nullptr) {
+        CFRelease(root);
+    }
+    if (visible_bundle_root(found ? path : nullptr)) {
+        return true;
+    }
+    CFURLRef executable = HOST(CFBundleCopyExecutableURL)(bundle);
+    found =
+        executable != nullptr && HOST(CFURLGetFileSystemRepresentation)(executable, true, (UInt8 *)path, sizeof(path));
+    if (executable != nullptr) {
+        CFRelease(executable);
+    }
+    return found && mapped_bundle_executable(path);
+}
+
 // CFBundle includes the bundles of newly loaded images on each enumeration. Keep them alive until the host takes
 // its snapshot, so explicitly opened bundles and bundles discovered through dyld share the same registry.
 EXPORT CFArrayRef CFBundleGetAllBundles(void) {
@@ -378,8 +400,18 @@ EXPORT CFArrayRef CFBundleGetAllBundles(void) {
             CFRelease(bundle);
         }
     }
-    CFArrayRef result = CFArrayCreateCopy(nullptr, HOST(CFBundleGetAllBundles)());
+    CFArrayRef snapshot = CFArrayCreateCopy(nullptr, HOST(CFBundleGetAllBundles)());
     CFRelease(images);
+    CFMutableArrayRef visible = CFArrayCreateMutable(nullptr, 0, &kCFTypeArrayCallBacks);
+    for (CFIndex index = 0; index < CFArrayGetCount(snapshot); ++index) {
+        CFBundleRef bundle = (CFBundleRef)CFArrayGetValueAtIndex(snapshot, index);
+        if (visible_bundle(bundle)) {
+            CFArrayAppendValue(visible, bundle);
+        }
+    }
+    CFRelease(snapshot);
+    CFArrayRef result = CFArrayCreateCopy(nullptr, visible);
+    CFRelease(visible);
     return CFAutorelease(result);
 }
 

@@ -1,8 +1,20 @@
 #pragma once
 
+#include "swipterm.h"
 #include <limits.h>
 #include <mach-o/dyld.h>
 #include <string.h>
+
+// The host registry also contains the extension's own frameworks. A bundle outside the
+// container belongs to the guest only if its executable is one of the guest's dependencies.
+static bool visible_bundle_root(const char *host) {
+    char guest[PATH_MAX];
+    return swipterm_host_library_is_mapped == nullptr || (host != nullptr && swipterm_path_to_guest(host, guest));
+}
+
+static bool mapped_bundle_executable(const char *host) {
+    return host != nullptr && swipterm_host_library_is_mapped(host);
+}
 
 static const char *const bundle_extensions[] = {
     ".framework", ".bundle",    ".app",    ".xpc",  ".appex",    ".plugin",     ".xcplugin",
