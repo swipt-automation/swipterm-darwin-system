@@ -186,6 +186,17 @@ static void publish(NSXPCListener *listener) {
     }
     objc_setAssociatedObject(listener, &registration, broker, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (listener == service) {
+        NSDictionary *xpc = NSBundle.mainBundle.infoDictionary[@"XPCService"];
+        NSString *runLoopType = [xpc isKindOfClass:NSDictionary.class] ? xpc[@"RunLoopType"] : nil;
+        if ([runLoopType isKindOfClass:NSString.class] &&
+            ([runLoopType isEqualToString:@"NSRunLoop"] || [runLoopType isEqualToString:@"CFRunLoop"])) {
+            NSRunLoop *runLoop = [NSRunLoop currentRunLoop];
+            // CoreFoundation.tbd redirects NSMachPort to Foundation below macOS 13, self-cycling this wrapper's link.
+            NSPort *port = [objc_getClass("NSMachPort") new];
+            [runLoop addPort:port forMode:NSDefaultRunLoopMode];
+            [runLoop run];
+            exit(EXIT_SUCCESS);
+        }
         dispatch_main();
     }
 }
