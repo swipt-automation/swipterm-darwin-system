@@ -64,6 +64,7 @@ var frameworks = common.Map([]wrapper{
 	{
 		installName: publicFrameworks + "CoreGraphics.framework/Versions/A/CoreGraphics",
 		reexports:   []string{hostPrefix + "/usr/lib/swift/libswiftCoreGraphics.dylib"},
+		links:       []string{"CoreFoundation"},
 	},
 	{
 		installName: publicFrameworks + "CoreML.framework/Versions/A/CoreML",
@@ -225,6 +226,7 @@ func relocated(umbrella string, name string) wrapper {
 	return wrapper{
 		installName: subframework(umbrella, name),
 		standalone:  true,
+		forwards:    true,
 		reexports:   []string{publicFrameworks + name + ".framework/Versions/A/" + name},
 	}
 }

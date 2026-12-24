@@ -16,6 +16,8 @@ type wrapper struct {
 	installName string
 	// Whether it stands alone instead of re-exporting the host library of its install name.
 	standalone bool
+	// Whether it only forwards to another wrapper, which the sources of its name belong to.
+	forwards bool
 	// Further libraries that it re-exports.
 	reexports []string
 	// A host library that it re-exports only symbols of, by default those that macOS's library exports.
@@ -52,11 +54,16 @@ func (w wrapper) pkg() pkg {
 
 func (w wrapper) build(b *builder, directory string, root string) error {
 	sources := b.system("frameworks", w.name())
-	entries, err := os.ReadDir(sources)
-	if os.IsNotExist(err) {
+	var entries []os.DirEntry
+	if !w.forwards {
+		var err error
+		entries, err = os.ReadDir(sources)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	if len(entries) == 0 {
 		sources = directory
-	} else if err != nil {
-		return err
 	}
 	objects, err := w.compile(b, directory, sources, entries)
 	if err != nil {

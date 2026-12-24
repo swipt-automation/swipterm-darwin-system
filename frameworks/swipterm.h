@@ -5,6 +5,7 @@
 #include <limits.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <sys/types.h>
 
 #ifdef __OBJC__
@@ -48,6 +49,9 @@ int swipterm_unmount(const char *path, int flags, pid_t *busy);
 int swipterm_crash_reporting(bool enabled);
 void swipterm_distributed_listen(void (*handler)(const void *bytes, size_t length));
 void swipterm_distributed_post(const void *bytes, size_t length);
+
+// notify_register_check(3) for a notification of the host instead of one of the container.
+uint32_t swipterm_notify_register_host_check(const char *name, int *token);
 
 void *swipterm_missing_symbol(const char *library, const char *name);
 
