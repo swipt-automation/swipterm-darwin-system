@@ -1,3 +1,10 @@
+--- a/Sources/ArgumentParser/Parsing/ArgumentDecoder.swift
++++ b/Sources/ArgumentParser/Parsing/ArgumentDecoder.swift
+@@ -30,3 +30,4 @@
+ /// A decoder that decodes from parsed command-line arguments.
++@_objcRuntimeName(SwiptermArgumentDecoder)
+ final class ArgumentDecoder: Decoder {
+   init(values: ParsedValues, previouslyDecoded: [DecodedArguments] = []) {
 --- a/Sources/ArgumentParser/Usage/DumpHelpGenerator.swift
 +++ b/Sources/ArgumentParser/Usage/DumpHelpGenerator.swift
 @@ -10,13 +10,13 @@

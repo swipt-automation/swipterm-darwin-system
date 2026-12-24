@@ -95,8 +95,7 @@ var swiftSystem = pkg{
 
 const argumentParserInstallName = "/System/Library/PrivateFrameworks/ArgumentParserInternal.framework/Versions/A/ArgumentParserInternal"
 
-// macOS ships swift-argument-parser as a private framework, which the iOS cache lacks. ArgumentParserToolInfo is part
-// of the same module there.
+// macOS includes ArgumentParserToolInfo in ArgumentParserInternal. Only some iOS releases ship this framework.
 var argumentParser = pkg{
 	name:   "ArgumentParserInternal",
 	source: gitSource("swift-argument-parser-1.5.1", "https://github.com/apple/swift-argument-parser.git", "1.5.1"),
