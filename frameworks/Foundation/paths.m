@@ -838,7 +838,35 @@ static void urls_init(void) {
     });
 }
 
-// MARK: - Downloads
+// MARK: - URL loading
+
+static NSURL *default_cache_directory(void) {
+    NSString *base = guest_search_paths(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *name = NSBundle.mainBundle.bundleIdentifier ?: @(getprogname());
+    return url_for_host_path(host_path([base stringByAppendingPathComponent:name], true), YES);
+}
+
+// CFNetwork creates the shared cache itself, so a route limited to guest callers misses its initializer.
+static void url_cache_init(void) {
+    typedef void *(*initializer)(void *, SEL, NSUInteger, NSUInteger, id);
+    Class cache = objc_lookUpClass("NSURLCache");
+    SEL directory = @selector(initWithMemoryCapacity:diskCapacity:directoryURL:);
+    initializer init_directory = (initializer)method_getImplementation(class_getInstanceMethod(cache, directory));
+    SEL selectors[] = { directory, @selector(initWithMemoryCapacity:diskCapacity:diskPath:) };
+    for (size_t i = 0; i < sizeof(selectors) / sizeof(*selectors); ++i) {
+        SEL selector = selectors[i];
+        Method method = class_getInstanceMethod(cache, selector);
+        initializer original = (initializer)method_getImplementation(method);
+        IMP replacement = imp_implementationWithBlock(^void *(void *self, NSUInteger memory, NSUInteger disk, id path) {
+            if (disk == 0 || path != nil) {
+                return original(self, selector, memory, disk, path);
+            }
+            NSURL *url = default_cache_directory();
+            return init_directory(self, directory, memory, url == nil ? 0 : disk, url);
+        });
+        method_setImplementation(method, replacement);
+    }
+}
 
 @interface NSURLSessionConfiguration (SwiptermDownloads)
 @property(nonatomic, copy) NSURL *_directoryForDownloadedFiles;
@@ -886,5 +914,6 @@ void paths_init(void) {
     table_init();
     file_manager_init();
     urls_init();
+    url_cache_init();
     downloads_init();
 }
