@@ -50,6 +50,11 @@ int swipterm_crash_reporting(bool enabled);
 void swipterm_distributed_listen(void (*handler)(const void *bytes, size_t length));
 void swipterm_distributed_post(const void *bytes, size_t length);
 
+// Runs the host command at `path` with the three descriptors, in place of a process. Returns the connection that keeps
+// it running, or -1 with errno.
+int swipterm_command_open(const char *path, char *const argv[], const int stdio[3]);
+void swipterm_command_close(int connection);
+
 // notify_register_check(3) for a notification of the host instead of one of the container.
 uint32_t swipterm_notify_register_host_check(const char *name, int *token);
 

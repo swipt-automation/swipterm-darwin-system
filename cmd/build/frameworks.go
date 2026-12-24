@@ -66,6 +66,41 @@ var frameworks = common.Map([]wrapper{
 		reexports:   []string{hostPrefix + "/usr/lib/swift/libswiftCoreGraphics.dylib"},
 		links:       []string{"CoreFoundation"},
 	},
+	{installName: publicFrameworks + "CoreAudio.framework/Versions/A/CoreAudio", links: []string{"CoreFoundation"}},
+	{
+		installName: publicFrameworks + "AudioToolbox.framework/Versions/A/AudioToolbox",
+		links:       []string{"CoreAudio", "CoreFoundation"},
+		cflags:      []string{"-Wno-deprecated-declarations", "-Wno-unused-parameter"},
+	},
+	{
+		installName: publicFrameworks + "AudioUnit.framework/Versions/A/AudioUnit",
+		standalone:  true,
+		reexports:   []string{publicFrameworks + "AudioToolbox.framework/Versions/A/AudioToolbox"},
+	},
+	{
+		installName: publicFrameworks + "AVFAudio.framework/Versions/A/AVFAudio",
+		classes:     []string{"AVAudioRecorder", "AVAudioApplication", "AVAudioRoutingArbiter"},
+		links:       []string{"AudioToolbox", "CoreAudio", "Foundation", "CoreFoundation"},
+		cflags:      []string{"-Wno-unguarded-availability-new"},
+	},
+	{
+		installName: publicFrameworks + "AVFoundation.framework/Versions/A/AVFoundation",
+		standalone:  true,
+		// The host's re-exports its AVFAudio, whose classes the ones of the container precede.
+		reexports: []string{
+			publicFrameworks + "AVFAudio.framework/Versions/A/AVFAudio",
+			hostPrefix + publicFrameworks + "AVFoundation.framework/Versions/A/AVFoundation",
+			hostPrefix + "/usr/lib/swift/libswiftAVFoundation.dylib",
+		},
+		classes: []string{
+			"AVCaptureDevice", "AVCaptureDeviceDiscoverySession", "AVCaptureDeviceInput", "AVCaptureInput",
+			"AVCaptureInputPort", "AVCaptureConnection", "AVCaptureAudioChannel", "AVCaptureSession",
+			"AVCaptureOutput", "AVCaptureAudioDataOutput", "AVCaptureFileOutput", "AVCaptureMovieFileOutput",
+			"AVCaptureAudioFileOutput", "AVCaptureAudioPreviewOutput",
+		},
+		links:  []string{"AVFAudio", "AudioToolbox", "CoreAudio", "CoreMedia", "Foundation", "CoreFoundation"},
+		cflags: []string{"-Wno-unguarded-availability-new", "-Wno-deprecated-declarations"},
+	},
 	{
 		installName: publicFrameworks + "CoreML.framework/Versions/A/CoreML",
 		reexports:   []string{hostPrefix + "/usr/lib/swift/libswiftCoreML.dylib"},

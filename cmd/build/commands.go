@@ -484,6 +484,21 @@ var commands = []pkg{
 		build: compile("usr/libexec/swipterm-keychain", slices.Concat(ownSource, []string{"-fobjc-arc", "main.m", "-framework", "Foundation", "-framework", "Security"})...),
 		ship:  []string{"usr/libexec/swipterm-keychain"},
 	},
+	{
+		name: "audio_cmds",
+		build: func(b *builder, directory string, root string) error {
+			audio := []string{"format.c", "-framework", "AudioToolbox", "-framework", "CoreFoundation"}
+			return steps(
+				compile("usr/bin/afconvert", slices.Concat(ownSource, []string{"afconvert.c"}, audio)...),
+				compile("usr/bin/afinfo", slices.Concat(ownSource, []string{"afinfo.c"}, audio)...),
+				compile("usr/bin/afplay", slices.Concat(ownSource, []string{"afplay.c"}, audio)...),
+				compile("usr/bin/say", slices.Concat(ownSource, []string{"-fobjc-arc", "-Wno-deprecated-declarations", "say.m"}, audio, []string{
+					"-framework", "Foundation", "-framework", "AppKit", "-framework", "AVFAudio", "-framework", "CoreAudio",
+				})...),
+			)(b, directory, root)
+		},
+		ship: []string{"usr/bin/*"},
+	},
 	ownCommand("sandbox-exec"),
 	// Apple publishes no source of the current sw_vers; this one reads the system version as it does.
 	ownCommand("sw_vers", "-framework", "CoreFoundation"),

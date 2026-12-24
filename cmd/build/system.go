@@ -25,6 +25,7 @@ const (
 	firmlinksPath = "usr/share/firmlinks"
 	classesPath   = "usr/share/objc-classes"
 	manifestPath  = "manifest"
+	uiSoundsPath  = "System/Library/Audio/UISounds"
 )
 
 // The guest paths backed by the data volume, each by the data volume directory of the same name.
@@ -34,7 +35,7 @@ var firmlinks = []string{
 }
 
 var systemDirectories = []string{
-	"System/Library/CoreServices", "bin", "dev", "sbin",
+	"System/Library/CoreServices", uiSoundsPath, "bin", "dev", "sbin",
 	"usr/bin", "usr/lib", "usr/libexec", "usr/sbin", "usr/share",
 }
 
@@ -69,6 +70,24 @@ var systemSymlinks = map[string]string{
 	"System/Library/PrivateFrameworks/RemotePairing.framework":  "../../../Library/Apple/System/Library/PrivateFrameworks/RemotePairing.framework",
 	"usr/bin/rvictl":     "../../Library/Apple/usr/bin/rvictl",
 	"usr/libexec/rpmuxd": "../../Library/Apple/usr/libexec/rpmuxd",
+}
+
+// The alert sounds of macOS, each by the nearest among the sounds of iOS, which the runtime mounts at uiSoundsPath.
+var alertSounds = map[string]string{
+	"Basso":     "payment_failure",
+	"Blow":      "SentMessage",
+	"Bottle":    "navigation_pop",
+	"Frog":      "PINSubmit_AX",
+	"Funk":      "ReceivedMessage",
+	"Glass":     "ussd",
+	"Hero":      "multiway_invitation",
+	"Morse":     "PINEnterDigit_AX",
+	"Ping":      "warsaw",
+	"Pop":       "PINDelete_AX",
+	"Purr":      "PINDelete",
+	"Sosumi":    "health_notification",
+	"Submarine": "shake",
+	"Tink":      "Tink",
 }
 
 // Directories of the data volume template beyond the firmlinks and the parents of its files.
@@ -156,6 +175,12 @@ func (b *builder) writeSystem() error {
 	for name, target := range systemSymlinks {
 		name = systemPath(name)
 		err = s.symlink(name, target)
+		if err != nil {
+			return err
+		}
+	}
+	for name, sound := range alertSounds {
+		err = s.symlink("System/Library/Sounds/"+name+".aiff", "/"+uiSoundsPath+"/"+sound+".caf")
 		if err != nil {
 			return err
 		}
