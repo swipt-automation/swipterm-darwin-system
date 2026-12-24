@@ -13,6 +13,7 @@ const dslocalPath = "private/var/db/dslocal/nodes/Default"
 
 type user struct {
 	name     string
+	aliases  []string
 	uid      int
 	gid      int
 	realName string
@@ -29,10 +30,11 @@ type group struct {
 }
 
 var users = []user{
-	{"nobody", -2, -2, "Unprivileged User", "/var/empty", "/usr/bin/false"},
-	{"root", 0, 0, "System Administrator", "/var/root", "/bin/sh"},
-	{"daemon", 1, 1, "System Services", "/var/root", "/usr/bin/false"},
-	{"_nsurlsessiond", 242, 242, "NSURLSession Daemon", "/var/db/nsurlsessiond", "/usr/bin/false"},
+	{"nobody", nil, -2, -2, "Unprivileged User", "/var/empty", "/usr/bin/false"},
+	{"root", nil, 0, 0, "System Administrator", "/var/root", "/bin/sh"},
+	{"daemon", nil, 1, 1, "System Services", "/var/root", "/usr/bin/false"},
+	{"_sshd", []string{"sshd"}, 75, 75, "sshd Privilege separation", "/var/empty", "/usr/bin/false"},
+	{"_nsurlsessiond", nil, 242, 242, "NSURLSession Daemon", "/var/db/nsurlsessiond", "/usr/bin/false"},
 }
 
 var groups = []group{
@@ -48,6 +50,7 @@ var groups = []group{
 	{"everyone", 12, "Everyone", nil, nil},
 	{"staff", 20, "Staff", []string{"root"}, nil},
 	{"localaccounts", 61, "Local Accounts", nil, nil},
+	{"_sshd", 75, "SSH Users", nil, nil},
 	{"admin", 80, "Administrators", []string{"root"}, nil},
 	{"_developer", 204, "Developer Tools", nil, []string{"admin"}},
 	{"_nsurlsessiond", 242, "NSURLSession Daemon", nil, nil},
@@ -82,7 +85,7 @@ func accountFiles() map[string][]byte {
 			{"generateduid", []string{userUUID(u.uid)}},
 			{"gid", []string{strconv.Itoa(u.gid)}},
 			{"home", []string{u.home}},
-			{"name", []string{u.name}},
+			{"name", append([]string{u.name}, u.aliases...)},
 			{"passwd", []string{"*"}},
 			{"realname", []string{u.realName}},
 			{"shell", []string{u.shell}},

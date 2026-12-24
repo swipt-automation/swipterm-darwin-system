@@ -480,6 +480,18 @@ var commands = []pkg{
 		ship: []string{"usr/libexec/storaged", "System/Library/LaunchDaemons/io.swipt.storaged.plist"},
 	},
 	{
+		// Apple publishes no source of launchctl; this one asks the launchd of the container.
+		name: "launchctl",
+		build: func(b *builder, directory string, root string) error {
+			frameworks := b.system("frameworks")
+			return compile("bin/launchctl", slices.Concat(ownSource, []string{
+				"-fobjc-arc", "-iquote", frameworks, "launchctl.m", filepath.Join(frameworks, "libsystem_swipterm.tbd"),
+				"-framework", "Foundation",
+			})...)(b, directory, root)
+		},
+		ship: []string{"bin/launchctl"},
+	},
+	{
 		name:  "keychain",
 		build: compile("usr/libexec/swipterm-keychain", slices.Concat(ownSource, []string{"-fobjc-arc", "main.m", "-framework", "Foundation", "-framework", "Security"})...),
 		ship:  []string{"usr/libexec/swipterm-keychain"},

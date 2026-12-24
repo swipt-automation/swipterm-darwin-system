@@ -61,7 +61,9 @@ uint32_t swipterm_notify_register_host_check(const char *name, int *token);
 void *swipterm_missing_symbol(const char *library, const char *name);
 
 #ifdef __OBJC__
-xpc_object_t swipterm_launch_job(const char *label, xpc_object_t plist) XPC_RETURNS_RETAINED;
+// Performs a request that names what to do to the services of launchd under the key "launchd", as launchctl(1) does.
+// Returns the reply, or NULL with errno, which can be an error number of launchd.
+xpc_object_t swipterm_launchd_request(xpc_object_t request) XPC_RETURNS_RETAINED;
 xpc_connection_t swipterm_xpc_register_listener(const char *name, xpc_connection_t listener) XPC_RETURNS_RETAINED;
 #endif
 

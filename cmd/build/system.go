@@ -92,9 +92,10 @@ var alertSounds = map[string]string{
 
 // Directories of the data volume template beyond the firmlinks and the parents of its files.
 var templateDirectories = []string{
-	"Library/Application Support", "Library/Caches", "Library/Keychains", "Library/Preferences", "Users/Shared",
-	"private/etc/paths.d", "private/etc/sudoers.d", "private/tmp", "private/var/db", "private/var/empty",
-	"private/var/folders", "private/var/log", "private/var/root", "private/var/run", "private/var/tmp",
+	"Library/Application Support", "Library/Caches", "Library/Keychains", "Library/LaunchAgents",
+	"Library/LaunchDaemons", "Library/Preferences", "Users/Shared", "private/etc/paths.d", "private/etc/sudoers.d",
+	"private/tmp", "private/var/db", "private/var/empty", "private/var/folders", "private/var/log", "private/var/root",
+	"private/var/run", "private/var/tmp",
 }
 
 type attributes struct {

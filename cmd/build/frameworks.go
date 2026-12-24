@@ -120,6 +120,13 @@ var frameworks = common.Map([]wrapper{
 		links:       []string{"Foundation", "CoreFoundation"},
 	},
 	{
+		// macOS's also has the interface of MIT Kerberos.
+		installName: publicFrameworks + "Kerberos.framework/Versions/A/Kerberos",
+		standalone:  true,
+		from:        publicFrameworks + "GSS.framework/Versions/A/GSS",
+		links:       []string{"GSS"},
+	},
+	{
 		installName: publicFrameworks + "ServiceManagement.framework/Versions/A/ServiceManagement",
 		standalone:  true,
 		links:       []string{"Foundation", "CoreFoundation"},

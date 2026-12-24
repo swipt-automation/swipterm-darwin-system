@@ -17,6 +17,16 @@
 
 @end
 
+static xpc_object_t system_request(const char *verb, const char *label) {
+    xpc_object_t request = xpc_dictionary_create_empty();
+    xpc_dictionary_set_string(request, "launchd", verb);
+    xpc_dictionary_set_int64(request, "domain", -1);
+    if (label) {
+        xpc_dictionary_set_string(request, "label", label);
+    }
+    return request;
+}
+
 @interface SwiptermLaunchdJob : NSObject
 - (instancetype)initWithPlist:(xpc_object_t)plist domain:(SwiptermLaunchdDomain *)domain;
 + (instancetype)copyJobWithLabel:(NSString *)label domain:(SwiptermLaunchdDomain *)domain;
@@ -42,17 +52,18 @@
     if (label.length == 0 || domain == nil) {
         return nil;
     }
-    xpc_object_t result = swipterm_launch_job(label.UTF8String, nil);
-    return result ? [[self alloc] initWithPlist:result domain:domain] : nil;
+    xpc_object_t reply = swipterm_launchd_request(system_request("job", label.UTF8String));
+    return reply ? [[self alloc] initWithPlist:xpc_dictionary_get_dictionary(reply, "definition") domain:domain] : nil;
 }
 
 - (BOOL)submit:(NSError **)error {
-    const char *label = xpc_dictionary_get_string(_plist, "Label");
-    if (label && *label && swipterm_launch_job(label, _plist)) {
+    xpc_object_t request = system_request("bootstrap", nil);
+    xpc_dictionary_set_value(request, "definition", _plist);
+    if (swipterm_launchd_request(request)) {
         return YES;
     }
     if (error) {
-        *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:(label && *label ? errno : EINVAL) userInfo:nil];
+        *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
     }
     return NO;
 }
