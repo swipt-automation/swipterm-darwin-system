@@ -492,6 +492,16 @@ var commands = []pkg{
 		ship: []string{"bin/launchctl"},
 	},
 	{
+		name: "anisette",
+		build: func(b *builder, directory string, root string) error {
+			authKit := b.system("frameworks", "AuthKit")
+			return compile("usr/libexec/swipterm-anisette", slices.Concat(ownSource, []string{
+				"-fobjc-arc", "-iquote", authKit, "main.m", filepath.Join(authKit, "anisette.m"), "-framework", "Foundation",
+			})...)(b, directory, root)
+		},
+		ship: []string{"usr/libexec/swipterm-anisette"},
+	},
+	{
 		name:  "keychain",
 		build: compile("usr/libexec/swipterm-keychain", slices.Concat(ownSource, []string{"-fobjc-arc", "main.m", "-framework", "Foundation", "-framework", "Security"})...),
 		ship:  []string{"usr/libexec/swipterm-keychain"},
