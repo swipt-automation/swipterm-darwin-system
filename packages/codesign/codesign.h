@@ -17,6 +17,13 @@ typedef struct {
     bool lightweight;
 } display_options;
 
+@interface RequirementPlan : NSObject
+@property(nonatomic, strong) id input;
+@property(nonatomic, strong) NSData *blob;
+@property(nonatomic) size_t reserve;
+@property(nonatomic) bool preserve;
+@end
+
 extern const char *const digest_names[];
 NSString *hex_string(NSData *data);
 NSData *encode_constraint(NSDictionary *requirements, int category);
@@ -26,3 +33,8 @@ OSStatus verify_trust(CFArrayRef certificates, CFDateRef timestamp, SecCSFlags f
                       CFStringRef teamID);
 OSStatus verify_code(SecStaticCodeRef code, const char *path, SecCSFlags flags, SecRequirementRef requested,
                      int verbose, NSData *detached, CFErrorRef *errors);
+OSStatus prepare_requirements(id input, NSString *identifier, RequirementPlan **plan_out, CFErrorRef *errors);
+NSDictionary *collect_preserved_requirements(SecStaticCodeRef code, NSDictionary *info, const char *path,
+                                             size_t *max_size);
+OSStatus embed_requirements(SecStaticCodeRef code, const char *path, RequirementPlan *plan, NSDictionary *preserved,
+                            NSDictionary *parameters, NSMutableData *detached, CFErrorRef *errors);

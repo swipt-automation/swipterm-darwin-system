@@ -61,7 +61,7 @@ var security = []pkg{
 			})
 			return steps(
 				compile("usr/bin/codesign", append(slices.Clone(flags),
-					"main.m", "display.m", "timestamp.m", "tool.m", "trust.m", "verify.m",
+					"main.m", "display.m", "requirements.m", "timestamp.m", "tool.m", "trust.m", "verify.m",
 					"-isystem", filepath.Join(b.deps, "include"),
 					"-Wl,-load_hidden,"+filepath.Join(b.deps, "lib/libcrypto.a"), "-Wl,-dead_strip")...),
 				compile("usr/bin/derq", append(flags, "derq/main.m", "tool.m")...),

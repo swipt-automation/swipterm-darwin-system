@@ -482,42 +482,27 @@ static NSData *constraint(const char *path, enum constraint_kind kind, int categ
     return blob(CSMAGIC_EMBEDDED_LAUNCH_CONSTRAINT, encode_constraint(requirements, category));
 }
 
-static OSStatus check_empty_requirements(SecStaticCodeRef code) {
-    NSData *data = CFBridgingRelease(SecCodeCopyComponent((SecCodeRef)code, CSSLOT_REQUIREMENTS, nullptr));
-    if (!data && !CFBooleanGetValue(SecCodeSpecialSlotIsPresent(code, CSSLOT_REQUIREMENTS))) {
-        return errSecSuccess;
-    }
-    if (data.length != sizeof(CS_SuperBlob) || ((const CS_SuperBlob *)data.bytes)->count) {
-        return errSecCSUnimplemented;
-    }
-    return errSecSuccess;
-}
+static const size_t default_cms_size = 18000;
 
-static OSStatus sign_code(SecStaticCodeRef code, SecCodeSignerRef signer, const char *path, bool force, bool sign,
-                          bool dry_run, bool preserve_requirements, NSMutableData *detached, int verbose,
-                          CFErrorRef *errors) {
+static OSStatus sign_code(SecStaticCodeRef code, SecCodeSignerRef signer, NSDictionary *parameters,
+                          SecCSFlags sign_flags, const char *path, bool force, bool sign, bool dry_run,
+                          RequirementPlan *req_plan, NSMutableData *detached, int verbose, CFErrorRef *errors) {
     CFDictionaryRef result;
+    NSDictionary *preserved = nil;
+    size_t max_preserved = 0;
     if (sign) {
         OSStatus status =
-            SecCodeCopySigningInformation(code, preserve_requirements ? kSecCSInternalInformation : 0, &result);
+            SecCodeCopySigningInformation(code, req_plan.preserve ? kSecCSInternalInformation : 0, &result);
         if (status) {
             return status;
         }
         NSDictionary *info = CFBridgingRelease(result);
         if (info[KEY(kSecCodeInfoIdentifier)]) {
-            if (preserve_requirements) {
-                status = check_empty_requirements(code);
-                if (!status) {
-                    status = check_other_architectures(
-                        info, path, ^OSStatus(SecStaticCodeRef slice) { return check_empty_requirements(slice); });
-                }
-                if (status) {
-                    fprintf(stderr, "%s: this signer cannot preserve internal requirements\n", path);
-                    return status;
-                }
-            }
             if (!force && !detached && !([info[KEY(kSecCodeInfoFlags)] unsignedIntValue] & CS_LINKER_SIGNED)) {
                 return EEXIST;
+            }
+            if (req_plan.preserve) {
+                preserved = collect_preserved_requirements(code, info, path, &max_preserved);
             }
             if (force || (detached && verbose)) {
                 fprintf(stderr, "%s: %s\n", path,
@@ -528,8 +513,26 @@ static OSStatus sign_code(SecStaticCodeRef code, SecCodeSignerRef signer, const 
     if (!detached && !dry_run && access(path, W_OK) != 0) {
         return errno;
     }
+    SecCodeSignerRef effective_signer = signer;
+    SecCodeSignerRef sized_signer = nullptr;
+    if (sign && preserved.count) {
+        NSMutableDictionary *sized = [parameters mutableCopy];
+        size_t base = sized[@"cmssize"] ? [sized[@"cmssize"] unsignedLongValue] : default_cms_size;
+        sized[@"cmssize"] = @(base + max_preserved + 512);
+        OSStatus status = SecCodeSignerCreate((__bridge CFDictionaryRef)sized, sign_flags, &sized_signer);
+        if (status) {
+            return status;
+        }
+        effective_signer = sized_signer;
+    }
     detached.length = 0;
-    OSStatus status = SecCodeSignerAddSignatureWithErrors(signer, code, 0, errors);
+    OSStatus status = SecCodeSignerAddSignatureWithErrors(effective_signer, code, 0, errors);
+    if (sized_signer) {
+        CFRelease(sized_signer);
+    }
+    if (!status && sign && !dry_run && (req_plan.input || preserved.count)) {
+        status = embed_requirements(code, path, req_plan, preserved, parameters, detached, errors);
+    }
     if (!status && verbose && sign && !SecCodeCopySigningInformation(code, 0, &result)) {
         NSDictionary *info = CFBridgingRelease(result);
         fprintf(stderr, "%s: signed %s [%s]\n", path, [info[KEY(kSecCodeInfoFormat)] UTF8String] ?: "",
@@ -562,7 +565,7 @@ static int run(int argc, char **argv) {
     const char *name = nullptr, *keychain = nullptr, *detached = nullptr, *test = nullptr, *list = nullptr;
     const char *constraints[4] = {};
     int category = 0;
-    bool preserve_requirements = false;
+    RequirementPlan *req_plan = nil;
     bool force = false, keep_going = false, numeric = false, enforce = false;
     display_options output = {};
     int option;
@@ -859,11 +862,12 @@ static int run(int argc, char **argv) {
     if (action == SIGN) {
         void *host = dlopen("@host/System/Library/Frameworks/Security.framework/Versions/A/Security", RTLD_LAZY);
         bool desktop_signer = host && dlsym(host, "SecRequirementsCreateWithString");
-        if (!desktop_signer && output.requirements) {
-            fatal("codesign: this signer cannot embed internal requirements (-r)");
+        uint32_t preserve_flags = [parameters[KEY(kSecCodeSignerPreserveMetadata)] unsignedIntValue];
+        bool preserve_requirements = !desktop_signer && (preserve_flags & kSecCodeSignerPreserveRequirements);
+        if (!desktop_signer && (preserve_flags & kSecCodeSignerPreserveRequirements)) {
+            parameters[KEY(kSecCodeSignerPreserveMetadata)] =
+                @(preserve_flags & ~(uint32_t)kSecCodeSignerPreserveRequirements);
         }
-        preserve_requirements = !desktop_signer && ([parameters[KEY(kSecCodeSignerPreserveMetadata)] unsignedIntValue] &
-                                                    kSecCodeSignerPreserveRequirements);
         if ([parameters[KEY(kSecCodeSignerRequireTimestamp)] boolValue] &&
             (!host || !dlsym(host, "SecCmsTSAGetDefaultContext"))) {
             fatal("codesign: secure timestamp requests are unavailable on this host");
@@ -876,7 +880,23 @@ static int run(int argc, char **argv) {
             parameters[KEY(kSecCodeSignerEntitlements)] = entitlement_blob(output.entitlements);
         }
         if (output.requirements) {
-            parameters[KEY(kSecCodeSignerRequirements)] = requirement(output.requirements, CSMAGIC_REQUIREMENTS);
+            id req_input = requirement(output.requirements, CSMAGIC_REQUIREMENTS);
+            if (desktop_signer) {
+                parameters[KEY(kSecCodeSignerRequirements)] = req_input;
+            } else {
+                CFErrorRef req_error = nullptr;
+                OSStatus status =
+                    prepare_requirements(req_input, parameters[KEY(kSecCodeSignerIdentifier)], &req_plan, &req_error);
+                if (status) {
+                    report("error", status, CFBridgingRelease(req_error), numeric);
+                    return 1;
+                }
+                size_t base = parameters[@"cmssize"] ? [parameters[@"cmssize"] unsignedLongValue] : default_cms_size;
+                parameters[@"cmssize"] = @(base + req_plan.reserve);
+            }
+        } else if (preserve_requirements) {
+            req_plan = [RequirementPlan new];
+            req_plan.preserve = true;
         }
         if (detached) {
             detached_output = [NSMutableData data];
@@ -951,9 +971,9 @@ static int run(int argc, char **argv) {
                 case SIGN:
                 case REMOVE:
                 case EDIT:
-                    status = sign_code(code, signer, path, force, action == SIGN,
-                                       [parameters[KEY(kSecCodeSignerDryRun)] boolValue], preserve_requirements,
-                                       detached_output, output.verbose, &error);
+                    status = sign_code(code, signer, parameters, sign_flags, path, force, action == SIGN,
+                                       [parameters[KEY(kSecCodeSignerDryRun)] boolValue], req_plan, detached_output,
+                                       output.verbose, &error);
                     if (!status && detached_output.length) {
                         write_data(detached, detached_output);
                     }
