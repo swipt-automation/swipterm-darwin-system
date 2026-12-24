@@ -38,7 +38,7 @@ static bool duplicate(NSDictionary *db, NSDictionary *record) {
     SecItemClass type = [record[@"class"] unsignedIntValue];
     NSArray *keys;
     if (type == kSecGenericPasswordItemClass) {
-        keys = @[ @"svce", @"acct" ];
+        keys = @[ @"svce", @"acct", @"agrp" ];
     }
     if (type == kSecInternetPasswordItemClass) {
         keys = @[ @"srvr", @"sdmn", @"acct", @"path", @"port", @"ptcl", @"atyp" ];

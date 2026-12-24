@@ -389,21 +389,6 @@ static bool matchesPolicy(NSDictionary *constraint, NSArray *policies, bool leaf
            (!usage || usage.unsignedIntValue == kSecTrustSettingsKeyUseAny || usage.unsignedIntValue == required);
 }
 
-static NSDictionary *defaultAnchors(void) {
-    static NSDictionary *roots;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSDictionary *list = systemTrust();
-        NSMutableDictionary *certs = [NSMutableDictionary dictionaryWithCapacity:list.count];
-        for (NSDictionary *record in list.allValues) {
-            NSData *der = record[@"certificate"];
-            certs[der] = CFBridgingRelease(certificateFromData(der));
-        }
-        roots = [certs copy];
-    });
-    return roots;
-}
-
 extern CFDataRef SecTrustSerialize(SecTrustRef, CFErrorRef *);
 extern SecTrustRef SecTrustDeserialize(CFDataRef, CFErrorRef *) CF_RETURNS_RETAINED;
 extern CFPropertyListRef CFPropertyListCreateWithDERData(CFAllocatorRef, CFDataRef, CFOptionFlags,
@@ -451,9 +436,15 @@ static SecTrustSettingsResult matchingSetting(NSDictionary *record, NSArray *pol
 }
 
 static OSStatus mergeAnchors(SecTrustRef trust, NSDictionary *state, NSArray *domains, NSMutableDictionary *settings) {
-    NSMutableDictionary *certs = [defaultAnchors() mutableCopy];
-    if (!certs.count) {
-        return errSecDecode;
+    bool hasRecords = false;
+    for (NSDictionary *list in domains) {
+        if (list.count) {
+            hasRecords = true;
+            break;
+        }
+    }
+    if (!hasRecords) {
+        return errSecSuccess;
     }
     CFArrayRef policies = NULL;
     OSStatus status = SecTrustCopyPolicies(trust, &policies);
@@ -472,6 +463,7 @@ static OSStatus mergeAnchors(SecTrustRef trust, NSDictionary *state, NSArray *do
         policy[Obj(kSecPolicyCheckKeyUsage)] = @(policyUsage(options[Obj(kSecPolicyCheckKeyUsage)]));
         [properties addObject:policy];
     }
+    NSMutableDictionary *certs = [NSMutableDictionary dictionary];
     NSData *leaf = [state[@"certificates"] firstObject];
     for (NSDictionary *list in domains) {
         for (NSDictionary *record in list.allValues) {
@@ -499,6 +491,9 @@ static OSStatus mergeAnchors(SecTrustRef trust, NSDictionary *state, NSArray *do
         NSData *der = certificateData(Ref(SecCertificateRef, cert));
         [certs removeObjectForKey:der];
         [settings removeObjectForKey:der];
+    }
+    if (!certs.count) {
+        return errSecSuccess;
     }
     [anchors addObjectsFromArray:certs.allValues];
     return SecTrustSetAnchorCertificates(trust, Ref(CFArrayRef, anchors));
@@ -556,14 +551,15 @@ static OSStatus evaluateChain(SwiptermTrustEvaluation *evaluation) {
             return status;
         }
     }
+    bool anchorsOnly = [state[@"anchorsOnly"] boolValue];
     NSMutableDictionary *settings = [NSMutableDictionary dictionary];
-    if (![state[@"anchorsOnly"] boolValue]) {
+    if (!anchorsOnly) {
         status = mergeAnchors(trust, state, evaluation.settings, settings);
         if (status) {
             return status;
         }
     }
-    status = SecTrustSetAnchorCertificatesOnly(trust, true);
+    status = SecTrustSetAnchorCertificatesOnly(trust, anchorsOnly);
     if (status) {
         return status;
     }
@@ -818,21 +814,36 @@ SEC CFArrayRef SecTrustCopyDetailedPropertiesAtIndex(SecTrustRef trust, CFIndex 
 
 SEC CFArrayRef SecTrustCopyProperties(SecTrustRef trust) {
     SwiptermTrustEvaluation *evaluation;
-    typeof(&SecTrustCopyProperties) copy = Host(SecTrustCopyProperties);
-    if (!copy || evaluateTrust(trust, false, &evaluation)) {
+    if (evaluateTrust(trust, false, &evaluation)) {
         return NULL;
     }
-    NSArray *properties = CFBridgingRelease(copy(Ref(SecTrustRef, evaluation.trust)));
-    if (evaluation.deniedIndex == NSNotFound) {
-        return CopyRef(CFArrayRef, properties);
+    OSStatus status = errSecSuccess;
+    if (evaluation.result == kSecTrustResultDeny) {
+        status = errSecTrustSettingDeny;
+    } else if (evaluation.result != kSecTrustResultProceed && evaluation.result != kSecTrustResultUnspecified) {
+        status = errSecNotTrusted;
+        typeof(&SecTrustEvaluateWithError) evaluate = Host(SecTrustEvaluateWithError);
+        CFErrorRef error = NULL;
+        if (evaluate && !evaluate(Ref(SecTrustRef, evaluation.trust), &error) && error) {
+            status = (OSStatus)CFErrorGetCode(error);
+        }
+        if (error) {
+            CFRelease(error);
+        }
     }
-    NSMutableArray *entries = [properties mutableCopy] ?: [NSMutableArray array];
-    while (entries.count <= evaluation.deniedIndex) {
-        [entries addObject:@{}];
+    NSMutableArray *entries = [NSMutableArray arrayWithCapacity:evaluation.chain.count];
+    for (NSUInteger i = 0; i < evaluation.chain.count; i++) {
+        NSMutableDictionary *entry = [NSMutableDictionary dictionary];
+        entry[Obj(kSecPropertyTypeTitle)] =
+            CFBridgingRelease(SecCertificateCopySubjectSummary(Ref(SecCertificateRef, evaluation.chain[i])));
+        if (i == 0) {
+            entry[Obj(kSecPropertyTypeError)] = CFBridgingRelease(SecCopyErrorMessageString(status, NULL));
+        } else if (i == evaluation.deniedIndex) {
+            entry[Obj(kSecPropertyTypeError)] =
+                CFBridgingRelease(SecCopyErrorMessageString(errSecTrustSettingDeny, NULL));
+        }
+        [entries addObject:entry];
     }
-    NSMutableDictionary *denied = [entries[evaluation.deniedIndex] mutableCopy];
-    denied[Obj(kSecPropertyTypeError)] = CFBridgingRelease(SecCopyErrorMessageString(errSecTrustSettingDeny, NULL));
-    entries[evaluation.deniedIndex] = denied;
     return CopyRef(CFArrayRef, entries);
 }
 

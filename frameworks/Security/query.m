@@ -34,7 +34,7 @@ static NSDictionary *attributes(NSDictionary *query) {
     NSMutableDictionary *attributes = [NSMutableDictionary dictionary];
     for (NSString *key in query) {
         if (key.length != 4 || [key isEqual:@"acls"] || [key isEqual:@"pdmn"] || [key isEqual:@"sync"] ||
-            [key isEqual:@"accc"]) {
+            [key isEqual:@"accc"] || [key isEqual:@"nleg"]) {
             continue;
         }
         attributes[key] = binary(query[key], key);
@@ -394,9 +394,20 @@ SEC OSStatus SecKeychainItemSetExtendedAttribute(SecKeychainItemRef item, CFStri
     });
 }
 
+static NSData *publicKeyHash(id certificate) {
+    return CFBridgingRelease(SecCertificateCopyPublicKeySHA1Digest(Ref(SecCertificateRef, certificate)));
+}
+
 SEC OSStatus SecIdentityCreateWithCertificate(CFTypeRef refs, SecCertificateRef cert, SecIdentityRef *out) {
+    if (!cert || !out) {
+        return errSecParam;
+    }
+    NSData *hash = publicKeyHash(Obj(cert));
+    if (!hash.length) {
+        return errSecItemNotFound;
+    }
     NSMutableArray *keys = [NSMutableArray array];
-    OSStatus status = itemSearch(refs, kSecPrivateKeyItemClass, @{}, keys);
+    OSStatus status = itemSearch(refs, kSecPrivateKeyItemClass, @{@"klbl" : hash}, keys);
     if (status) {
         return status;
     }
@@ -429,10 +440,6 @@ static BOOL matchesUsage(NSDictionary *attrs, CSSM_KEYUSE usage) {
         }
     }
     return YES;
-}
-
-static NSData *publicKeyHash(id certificate) {
-    return CFBridgingRelease(SecCertificateCopyPublicKeySHA1Digest(Ref(SecCertificateRef, certificate)));
 }
 
 SEC OSStatus SecIdentitySearchCreateWithPolicy(SecPolicyRef policy, CFStringRef name, uint32 usage, CFTypeRef refs,
