@@ -162,6 +162,7 @@ var frameworks = common.Map([]wrapper{
 		installName: publicFrameworks + "IOKit.framework/Versions/A/IOKit",
 		from:        publicFrameworks + "SystemConfiguration.framework/Versions/A/SystemConfiguration",
 		symbols:     []string{"_SCDynamicStoreCopyValue", "_SCDynamicStoreCreate", "_SCDynamicStoreSetNotificationKeys"},
+		links:       []string{"CoreFoundation"},
 	},
 	{
 		installName: coreServices + "CoreServices",
