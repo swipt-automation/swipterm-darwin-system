@@ -479,6 +479,11 @@ var commands = []pkg{
 		},
 		ship: []string{"usr/libexec/storaged", "System/Library/LaunchDaemons/io.swipt.storaged.plist"},
 	},
+	{
+		name:  "keychain",
+		build: compile("usr/libexec/swipterm-keychain", slices.Concat(ownSource, []string{"-fobjc-arc", "main.m", "-framework", "Foundation", "-framework", "Security"})...),
+		ship:  []string{"usr/libexec/swipterm-keychain"},
+	},
 	ownCommand("sandbox-exec"),
 	// Apple publishes no source of the current sw_vers; this one reads the system version as it does.
 	ownCommand("sw_vers", "-framework", "CoreFoundation"),
