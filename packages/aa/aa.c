@@ -1,3 +1,4 @@
+#include "swipterm.h"
 #include <AppleArchive/AppleArchive.h>
 #include <ctype.h>
 #include <err.h>
@@ -241,20 +242,18 @@ static int select_entry(void *context, AAEntryMessage message, const char *path,
     }
 }
 
-static AAByteStream open_input(const char *path) {
-    AAByteStream stream =
-        path != NULL ? AAFileStreamOpenWithPath(path, O_RDONLY, 0) : AAFileStreamOpenWithFD(STDIN_FILENO, 0);
-    if (stream == NULL) {
-        warn("Error creating input stream: %s", path != NULL ? path : "stdin");
+static AAByteStream open_stream(const char *path, int standard_fd) {
+    bool output = standard_fd == STDOUT_FILENO;
+    int fd = standard_fd;
+    if (path != NULL) {
+        fd = open(path, output ? O_RDWR | O_CREAT | O_TRUNC : O_RDONLY, 0644);
     }
-    return stream;
-}
-
-static AAByteStream open_output(const char *path) {
-    AAByteStream stream = path != NULL ? AAFileStreamOpenWithPath(path, O_RDWR | O_CREAT | O_TRUNC, 0644)
-                                       : AAFileStreamOpenWithFD(STDOUT_FILENO, 0);
+    AAByteStream stream = fd < 0 ? NULL : AAFileStreamOpenWithFD(fd, path != NULL);
     if (stream == NULL) {
-        warn("Error creating output stream: %s", path != NULL ? path : "stdout");
+        warn("Error creating %s stream: %s", output ? "output" : "input", path ?: (output ? "stdout" : "stdin"));
+        if (fd >= 0 && path != NULL) {
+            close(fd);
+        }
     }
     return stream;
 }
@@ -266,7 +265,7 @@ typedef struct {
 } Writer;
 
 static bool writer_open(Writer *writer, const Options *options) {
-    writer->file = open_output(options->output);
+    writer->file = open_stream(options->output, STDOUT_FILENO);
     AAByteStream stream = writer->file;
     if (stream != NULL && options->algorithm != AA_COMPRESSION_ALGORITHM_NONE) {
         stream = writer->compressed = AACompressionOutputStreamOpen(stream, options->algorithm, options->block_size,
@@ -281,7 +280,7 @@ static bool writer_close(Writer *writer, const Options *options, bool success) {
     success = AAArchiveStreamClose(writer->encoder) == 0 && success;
     success = AAByteStreamClose(writer->compressed) == 0 && success;
     success = AAByteStreamClose(writer->file) == 0 && success;
-    if (!success && options->output != NULL) {
+    if (!success && writer->file != NULL && options->output != NULL) {
         unlink(options->output);
     }
     return success;
@@ -293,7 +292,7 @@ typedef struct {
 } Reader;
 
 static bool reader_open(Reader *reader, const Options *options, AAFlagSet flags) {
-    reader->file = open_input(options->input);
+    reader->file = open_stream(options->input, STDIN_FILENO);
     // Archives may also be stored without compression.
     struct stat status;
     uint32_t magic = 0;
@@ -317,13 +316,13 @@ static void reader_close(Reader *reader) {
 
 static bool archive(const Options *options) {
     AAFlagSet flags = options->flags | (options->stays_on_volume ? 0 : AA_FLAG_CROSS_VOLUME_BOUNDARIES);
-    struct stat status;
-    if (stat(options->directory, &status) != 0) {
+    char host[PATH_MAX];
+    if (!swipterm_path_to_host(options->directory, host, true)) {
         warn("resolving target directory");
         return false;
     }
-    AAPathList paths = AAPathListCreateWithDirectoryContents(options->directory, options->subdirectory,
-                                                             (void *)options, select_entry, flags, options->threads);
+    AAPathList paths = AAPathListCreateWithDirectoryContents(host, options->subdirectory, (void *)options, select_entry,
+                                                             flags, options->threads);
     AAFieldKeySet fields = AAFieldKeySetCreateWithString(DEFAULT_FIELDS);
     if (options->is_manifest) {
         AAFieldKeySetRemoveKey(fields, AA_FIELD_DAT);
@@ -335,15 +334,17 @@ static bool archive(const Options *options) {
     add_fields(fields, "TYP,PAT,LNK,DEV");
     Writer writer = {};
     bool success = paths != NULL && writer_open(&writer, options) &&
-                   AAArchiveStreamWritePathList(writer.encoder, paths, fields, options->directory, (void *)options,
-                                                select_entry, flags, options->threads) == 0;
+                   AAArchiveStreamWritePathList(writer.encoder, paths, fields, host, (void *)options, select_entry,
+                                                flags, options->threads) == 0;
     AAFieldKeySetDestroy(fields);
     AAPathListDestroy(paths);
     return writer_close(&writer, options, success);
 }
 
 static bool extract(const Options *options) {
-    if (mkdir(options->directory, 0777) != 0 && errno != EEXIST) {
+    char host[PATH_MAX];
+    if ((mkdir(options->directory, 0777) != 0 && errno != EEXIST) ||
+        !swipterm_path_to_host(options->directory, host, true)) {
         warn("%s", options->directory);
         return false;
     }
@@ -351,7 +352,7 @@ static bool extract(const Options *options) {
     AAArchiveStream extractor = NULL;
     bool success = reader_open(&reader, options, options->flags);
     if (success) {
-        extractor = AAExtractArchiveOutputStreamOpen(options->directory, (void *)options, select_entry, options->flags,
+        extractor = AAExtractArchiveOutputStreamOpen(host, (void *)options, select_entry, options->flags,
                                                      options->writer_threads);
         success = extractor != NULL &&
                   AAArchiveStreamProcess(reader.decoder, extractor, NULL, NULL, options->flags, options->threads) >= 0;

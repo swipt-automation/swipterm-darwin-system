@@ -572,7 +572,16 @@ var commands = []pkg{
 		},
 		ship: []string{"usr/bin/*"},
 	},
-	ownCommand("aa", "-lAppleArchive"),
+	{
+		name: "aa",
+		build: func(b *builder, directory string, root string) error {
+			frameworks := b.system("frameworks")
+			return compile("usr/bin/aa", slices.Concat(ownSource, []string{
+				"-iquote", frameworks, "aa.c", filepath.Join(frameworks, "libsystem_swipterm.tbd"), "-lAppleArchive",
+			})...)(b, directory, root)
+		},
+		ship: []string{"usr/bin/aa"},
+	},
 	{
 		name: "kext_tools",
 		build: steps(
