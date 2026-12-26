@@ -1,7 +1,9 @@
 #pragma once
 #import <Foundation/Foundation.h>
+#include <sys/stat.h>
 
 #define ASSET_ROOT @"/System/Library/AssetsV2"
+#define ASSET_STAGING ASSET_ROOT @"/staging"
 #define ASSET_STATE @"/private/var/db/storaged/assets"
 #define IMAGE_STATE @"/private/var/db/storaged/images"
 #define CRYPTEX_MOUNTS @"/private/var/run/com.apple.security.cryptexd/mnt"
@@ -45,27 +47,33 @@ bool valid_name(id value);
 int check_space(NSString *path, uint64_t required, uint64_t *shortfall, NSError **error);
 bool remove_if_present(NSString *path, NSError **error);
 
-// The attached disk images by source. Its lock also covers the installed assets, whose images can be attached.
-extern NSMutableDictionary *images;
+// Fills in `info`. Returns an error number if `file` is not a file that `uid` may read.
+int check_readable(NSString *file, uid_t uid, struct stat *info);
+
+// The algorithms of CommonDigestSPI.h.
+typedef NS_ENUM(uint32_t, digest_algorithm) { DIGEST_SHA1 = 8, DIGEST_SHA256 = 10, DIGEST_SHA384 = 11 };
+NSData *file_digest(NSString *path, digest_algorithm algorithm, NSError **error);
+NSData *data_digest(NSData *data);
+NSString *hex_string(NSData *data);
 
 bool images_start(NSError **error);
-id image_request(NSDictionary *request, uid_t uid, NSError **error);
-int image_extract(NSString *source, NSString *volume, int (^measured)(uint64_t, NSError **), NSError **error);
-id image_mount(NSString *source, NSString *volume, NSString *path, uid_t uid, NSError **error);
-bool image_attached(NSString *volume);
+id image_request(NSDictionary *request, uid_t uid, pid_t pid, NSError **error);
+int image_extract(NSString *source, NSString *volume, NSError **error);
+id image_mount(NSString *source, NSString *volume, NSDictionary *component, uid_t uid, NSError **error);
+bool image_attached(NSString *source);
 
+bool components_start(NSError **error);
 id component_request(NSDictionary *request, uid_t uid, NSError **error);
-NSData *component_digest(NSString *path, NSError **error);
-NSDictionary *component_verify(NSString *data, NSError **error);
+// Ejects and forgets the components whose cryptex bundles are in `directory`.
+bool components_purge(NSString *directory, uid_t uid, NSError **error);
 
+bool assets_start(NSError **error);
 id asset_request(NSDictionary *request, uid_t uid, bool (^progress)(uint64_t), NSError **error);
-int assets_recover(void);
-NSDictionary *asset_record(NSString *receipt, NSString *asset, NSError **error);
-NSDictionary *asset_catalog(NSData *data, NSString *type);
+NSDictionary *asset_catalog(NSData *data, NSString *type, NSString *server);
 NSString *asset_identifier(NSDictionary *attributes);
-asset_status asset_extract(NSDictionary *record, NSString *archive, NSString *destination);
+asset_status asset_extract(NSDictionary *record, NSString *archive, NSString *destination, NSError **error);
 
-asset_status catalog_fetch(NSString *type, NSDictionary *request, NSString *path, NSString *original, NSError **error);
-asset_status asset_transfer(NSDictionary *record, NSString *path, NSDictionary *network, bool (^progress)(uint64_t),
+asset_status catalog_fetch(NSString *type, NSDictionary *request, NSString *path, NSError **error);
+asset_status asset_transfer(NSDictionary *record, NSString *path, NSDictionary *options, bool (^progress)(uint64_t),
                             NSError **error);
 bool transfer_cancel(NSString *path);

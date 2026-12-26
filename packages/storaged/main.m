@@ -37,6 +37,16 @@ int check_space(NSString *path, uint64_t required, uint64_t *shortfall, NSError 
     return ENOSPC;
 }
 
+int check_readable(NSString *file, uid_t uid, struct stat *info) {
+    if (stat(file.fileSystemRepresentation, info)) {
+        return errno;
+    }
+    if (!S_ISREG(info->st_mode)) {
+        return EINVAL;
+    }
+    return !uid || info->st_mode & (uid == info->st_uid ? S_IRUSR : S_IROTH) ? 0 : EACCES;
+}
+
 bool remove_if_present(NSString *path, NSError **error) {
     struct stat st;
     if (!lstat(path.fileSystemRepresentation, &st)) {
@@ -51,7 +61,7 @@ bool remove_if_present(NSString *path, NSError **error) {
     return false;
 }
 
-static id perform(NSDictionary *request, uid_t uid, bool (^progress)(uint64_t), NSError **error) {
+static id perform(NSDictionary *request, uid_t uid, pid_t pid, bool (^progress)(uint64_t), NSError **error) {
     NSString *operation = [request isKindOfClass:NSDictionary.class] ? request[@"operation"] : nil;
     if (![operation isKindOfClass:NSString.class]) {
         return nil;
@@ -59,10 +69,8 @@ static id perform(NSDictionary *request, uid_t uid, bool (^progress)(uint64_t), 
     if ([operation hasPrefix:@"asset."]) {
         return asset_request(request, uid, progress, error);
     }
-    @synchronized(images) {
-        return [operation hasPrefix:@"component."] ? component_request(request, uid, error)
-                                                   : image_request(request, uid, error);
-    }
+    return [operation hasPrefix:@"component."] ? component_request(request, uid, error)
+                                               : image_request(request, uid, pid, error);
 }
 
 static void respond(xpc_connection_t peer, xpc_object_t message, bool (^progress)(uint64_t)) {
@@ -75,7 +83,7 @@ static void respond(xpc_connection_t peer, xpc_object_t message, bool (^progress
     NSData *data = [NSData dataWithBytesNoCopy:(void *)bytes length:length freeWhenDone:NO];
     NSDictionary *request = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:NULL];
     NSError *error = nil;
-    id result = perform(request, xpc_connection_get_euid(peer), progress, &error);
+    id result = perform(request, xpc_connection_get_euid(peer), xpc_connection_get_pid(peer), progress, &error);
     if (result && error) {
         result = @{
             @"result" : result,
@@ -129,9 +137,8 @@ int main(void) {
         if (!images_start(&error)) {
             NSLog(@"images: %@", error);
         }
-        int code = assets_recover();
-        if (code) {
-            NSLog(@"asset recovery: %s", strerror(code));
+        if (!assets_start(&error) || !components_start(&error)) {
+            NSLog(@"assets: %@", error);
         }
         listener = xpc_connection_create_mach_service("io.swipt.storaged", NULL, XPC_CONNECTION_MACH_SERVICE_LISTENER);
         xpc_connection_set_event_handler(listener, ^(xpc_object_t event) {

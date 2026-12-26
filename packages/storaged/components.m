@@ -1,159 +1,224 @@
 #import "storaged.h"
-#import <CommonCrypto/CommonDigest.h>
 #include <errno.h>
-#include <fcntl.h>
-#include <unistd.h>
+#include <pthread.h>
+#include <sys/stat.h>
 
-NSData *component_digest(NSString *path, NSError **error) {
-    NSInputStream *stream = [NSInputStream inputStreamWithFileAtPath:path];
-    CC_SHA512_CTX context;
-    CC_SHA384_Init(&context);
-    [stream open];
-    uint8_t buffer[65536];
-    NSInteger n;
-    while ((n = [stream read:buffer maxLength:sizeof(buffer)]) > 0) {
-        CC_SHA384_Update(&context, buffer, (CC_LONG)n);
-    }
-    if (n < 0) {
-        *error = stream.streamError;
-    }
-    [stream close];
-    if (n < 0) {
+#define COMPONENT_STATE @"/private/var/db/storaged/components"
+
+// A cryptex in a cryptex bundle: a disk image that the build manifest of the bundle lists.
+@interface Cryptex : NSObject
+@property(copy) NSString *restore;
+@property(copy) NSDictionary *manifest;
+@property(copy) NSString *image;
+@property(copy) NSString *state;
+@end
+
+@implementation Cryptex
+@end
+
+static bool hex_property(NSDictionary *identity, NSString *key, unsigned int expected) {
+    NSString *text = identity[key];
+    unsigned int value;
+    return [text isKindOfClass:NSString.class] && [[NSScanner scannerWithString:text] scanHexInt:&value] &&
+           value == expected;
+}
+
+static NSString *manifest_file(Cryptex *component, NSString *entry) {
+    NSString *path = component.manifest[entry][@"Info"][@"Path"];
+    if (!valid_string(path) || path.isAbsolutePath || [path.pathComponents containsObject:@".."]) {
         return nil;
     }
-    unsigned char digest[CC_SHA384_DIGEST_LENGTH];
-    CC_SHA384_Final(digest, &context);
-    return [NSData dataWithBytes:digest length:sizeof(digest)];
+    return [component.restore stringByAppendingPathComponent:path];
 }
 
-static bool matches_chip(NSDictionary *identity) {
-    // The generic IMG4 coprocessor of Apple Silicon macOS, independent of the physical SoC.
-    const unsigned int generic_chip = 0xff10, generic_product_class = 0xf1;
-    NSString *chip = identity[@"Cryptex1,ChipID"];
-    NSString *product = identity[@"Cryptex1,ProductClass"];
-    if (![chip isKindOfClass:NSString.class] || ![product isKindOfClass:NSString.class]) {
-        return false;
-    }
-    NSScanner *scanner = [NSScanner scannerWithString:chip];
-    unsigned int value;
-    if (![scanner scanHexInt:&value] || !scanner.isAtEnd || value != generic_chip) {
-        return false;
-    }
-    scanner = [NSScanner scannerWithString:product];
-    return [scanner scanHexInt:&value] && scanner.isAtEnd && value == generic_product_class &&
-           [identity[@"Cryptex1,Type"] isEqual:@3];
-}
-
-NSDictionary *component_verify(NSString *data, NSError **error) {
-    NSString *restore = [data stringByAppendingPathComponent:@"Restore"];
-    NSString *path = [restore stringByAppendingPathComponent:@"BuildManifest.plist"];
-    if (access(path.fileSystemRepresentation, R_OK)) {
-        return failure(error, errno);
-    }
-    NSDictionary *manifest = [NSDictionary dictionaryWithContentsOfURL:[NSURL fileURLWithPath:path] error:error];
+static Cryptex *open_component(NSString *directory, NSString *variant, NSError **error) {
+    Cryptex *component = [Cryptex new];
+    component.restore = [directory stringByAppendingPathComponent:@"Restore"];
+    NSURL *url = [NSURL fileURLWithPath:[component.restore stringByAppendingPathComponent:@"BuildManifest.plist"]];
+    NSDictionary *manifest = [NSDictionary dictionaryWithContentsOfURL:url error:error];
     if (!manifest) {
         return nil;
     }
     for (NSDictionary *identity in manifest[@"BuildIdentities"]) {
-        NSDictionary *files = identity[@"Manifest"];
-        NSString *dmg = files[@"Cryptex1,GenericDmg"][@"Info"][@"Path"];
-        if (!dmg || !matches_chip(identity)) {
+        // The generic Cryptex1 coprocessor, for which every Mac with Apple silicon has its cryptexes personalized.
+        if (!hex_property(identity, @"Cryptex1,ChipID", 0xff10) ||
+            !hex_property(identity, @"Cryptex1,ProductClass", 0xf1) ||
+            (variant && ![identity[@"Info"][@"Variant"] isEqual:variant])) {
             continue;
         }
-        NSString *variant = identity[@"Info"][@"Variant"];
-        if (!variant.length || !valid_name(dmg)) {
+        component.manifest = identity[@"Manifest"];
+        component.image = manifest_file(component, @"Cryptex1,GenericDmg");
+        if (!component.image) {
             return failure(error, EINVAL);
         }
-        for (NSDictionary *entry in files.allValues) {
-            NSString *relative = entry[@"Info"][@"Path"];
-            if (!relative.length || relative.isAbsolutePath || [relative.pathComponents containsObject:@".."]) {
-                return failure(error, EINVAL);
-            }
-            NSString *file = [restore stringByAppendingPathComponent:relative];
-            char resolved[PATH_MAX];
-            if (!realpath(file.fileSystemRepresentation, resolved) || ![@(resolved) isEqual:file]) {
-                return failure(error, EINVAL);
-            }
-            NSData *digest = component_digest(file, error);
-            if (!digest) {
-                return nil;
-            }
-            if (![digest isEqual:entry[@"Digest"]]) {
-                return failure(error, EAUTH);
-            }
-        }
-        NSString *infoFile = files[@"Cryptex1,CryptexInfoPlist"][@"Info"][@"Path"];
-        if (!infoFile.length) {
-            return failure(error, EINVAL);
-        }
-        infoFile = [restore stringByAppendingPathComponent:infoFile];
-        NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:infoFile];
-        NSString *bundle = info[@"CFBundleIdentifier"];
-        NSString *version = info[@"CFBundleVersion"];
-        if (!valid_name(bundle) || !valid_name(version)) {
-            return failure(error, EINVAL);
-        }
-        return @{
-            @"image" : [@"Restore" stringByAppendingPathComponent:dmg],
-            @"variant" : variant,
-            @"bundle" : bundle,
-            @"version" : version,
-            @"digest" : files[@"Cryptex1,GenericDmg"][@"Digest"],
-            @"installation" : NSUUID.UUID.UUIDString
-        };
+        NSData *name = data_digest([component.image dataUsingEncoding:NSUTF8StringEncoding]);
+        component.state = [COMPONENT_STATE stringByAppendingPathComponent:hex_string(name)];
+        return component;
     }
     return failure(error, ESRCH);
 }
 
-id component_request(NSDictionary *request, uid_t uid, NSError **error) {
-    NSString *data = request[@"directory"];
-    if (![data isKindOfClass:NSString.class] || !data.isAbsolutePath) {
+// Checks the files of the component against the manifest, once until its image changes. Returns the record of that.
+static NSDictionary *authenticate(Cryptex *component, uid_t uid, NSError **error) {
+    struct stat info;
+    int code = check_readable(component.image, uid, &info);
+    if (code) {
+        return failure(error, code);
+    }
+    NSURL *file = [NSURL fileURLWithPath:[component.state stringByAppendingPathComponent:@"Record.plist"]];
+    NSData *digest = component.manifest[@"Cryptex1,GenericDmg"][@"Digest"];
+    NSArray *stamp = @[ @(info.st_ino), @(info.st_size), @(info.st_mtimespec.tv_sec), @(info.st_mtimespec.tv_nsec) ];
+    NSDictionary *record = [NSDictionary dictionaryWithContentsOfURL:file error:NULL];
+    if (record && [record[@"digest"] isEqual:digest] && [record[@"stamp"] isEqual:stamp]) {
+        return record;
+    }
+    if (image_attached(component.image)) {
+        return failure(error, EBUSY);
+    }
+    for (NSString *entry in component.manifest) {
+        NSString *path = manifest_file(component, entry);
+        NSData *actual = path ? file_digest(path, DIGEST_SHA384, error) : failure(error, EINVAL);
+        if (!actual) {
+            return nil;
+        }
+        if (![actual isEqual:component.manifest[entry][@"Digest"]]) {
+            return failure(error, EAUTH);
+        }
+    }
+    NSURL *plist = [NSURL fileURLWithPath:manifest_file(component, @"Cryptex1,CryptexInfoPlist") ?: @"/"];
+    NSDictionary *bundle = [NSDictionary dictionaryWithContentsOfURL:plist error:error];
+    if (!bundle) {
+        return nil;
+    }
+    if (!valid_name(bundle[@"CFBundleIdentifier"]) || !valid_name(bundle[@"CFBundleVersion"])) {
         return failure(error, EINVAL);
     }
-    char resolved[PATH_MAX];
-    if (!realpath(data.fileSystemRepresentation, resolved)) {
-        return failure(error, errno);
+    record = @{
+        @"image" : component.image,
+        @"digest" : digest,
+        @"stamp" : stamp,
+        @"bundle" : bundle[@"CFBundleIdentifier"],
+        @"version" : bundle[@"CFBundleVersion"]
+    };
+    NSFileManager *manager = NSFileManager.defaultManager;
+    if (!remove_if_present(component.state, error) || ![manager createDirectoryAtPath:component.state
+                                                          withIntermediateDirectories:YES
+                                                                           attributes:nil
+                                                                                error:error]) {
+        return nil;
     }
-    data = @(resolved);
-    NSString *asset = data.stringByDeletingLastPathComponent;
-    NSString *type = asset.stringByDeletingLastPathComponent.lastPathComponent;
-    if (![data.lastPathComponent isEqual:@"AssetData"] || ![asset.pathExtension isEqual:@"asset"] ||
-        ![asset.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent isEqual:ASSET_ROOT]) {
-        return failure(error, ENOENT);
-    }
-    NSString *identifier = asset.lastPathComponent.stringByDeletingPathExtension;
-    NSString *receipt = [[ASSET_STATE stringByAppendingPathComponent:type] stringByAppendingPathComponent:identifier];
-    NSDictionary *record = asset_record(receipt, asset, error);
+    return [record writeToURL:file error:error] ? record : nil;
+}
+
+static id mount(Cryptex *component, uid_t uid, NSError **error) {
+    NSDictionary *record = authenticate(component, uid, error);
     if (!record) {
         return nil;
     }
-    NSDictionary *component = record[@"component"];
-    if (![component[@"variant"] isEqual:request[@"variant"]]) {
-        return failure(error, ESRCH);
+    NSString *volume = [component.state stringByAppendingPathComponent:@"Volume"];
+    if (![NSFileManager.defaultManager fileExistsAtPath:volume]) {
+        NSString *partial = [component.state stringByAppendingPathComponent:@"Partial"];
+        if (!remove_if_present(partial, error)) {
+            return nil;
+        }
+        int code = image_extract(component.image, partial, error);
+        if (code) {
+            return *error ? nil : failure(error, code);
+        }
+        if (rename(partial.fileSystemRepresentation, volume.fileSystemRepresentation)) {
+            return failure(error, errno);
+        }
     }
-    NSString *source = [data stringByAppendingPathComponent:component[@"image"]];
-    NSString *volume = [receipt stringByAppendingPathComponent:@"Volume"];
+    return image_mount(component.image, volume, record, uid, error);
+}
+
+static id perform(NSDictionary *request, uid_t uid, NSError **error) {
+    NSString *directory = request[@"directory"];
+    NSString *variant = request[@"variant"];
+    char resolved[PATH_MAX];
+    if (!valid_string(directory) || !directory.isAbsolutePath || (variant && !valid_string(variant))) {
+        return failure(error, EINVAL);
+    }
+    if (!realpath(directory.fileSystemRepresentation, resolved)) {
+        return failure(error, errno);
+    }
+    Cryptex *component = open_component(@(resolved), variant, error);
+    if (!component) {
+        return nil;
+    }
     NSString *op = request[@"operation"];
-    if ([op isEqual:@"component.resolve"] || [op isEqual:@"component.authenticate"]) {
-        return component[@"installation"];
+    if ([op isEqual:@"component.resolve"]) {
+        return @YES;
     }
-    if (![component[@"installation"] isEqual:request[@"installation"]]) {
-        return failure(error, EAUTH);
+    if ([op isEqual:@"component.authenticate"]) {
+        return authenticate(component, uid, error)[@"digest"];
+    }
+    if ([op isEqual:@"component.mount"]) {
+        return mount(component, uid, error);
     }
     if ([op isEqual:@"component.unmount"]) {
         NSDictionary *eject = @{
             @"operation" : @"eject",
-            @"source" : source,
+            @"source" : component.image,
             @"unmount" : @YES,
             @"force" : @([request[@"force"] boolValue])
         };
-        id result = image_request(eject, uid, error);
+        id result = image_request(eject, uid, 0, error);
         return *error ? nil : result;
     }
-    if (![op isEqual:@"component.mount"]) {
-        return failure(error, ENOTSUP);
+    return failure(error, ENOTSUP);
+}
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+
+id component_request(NSDictionary *request, uid_t uid, NSError **error) {
+    pthread_mutex_lock(&lock);
+    id result = perform(request, uid, error);
+    pthread_mutex_unlock(&lock);
+    return result;
+}
+
+static bool purge(NSString *directory, uid_t uid, NSError **error) {
+    NSString *prefix = [directory stringByAppendingString:@"/"];
+    for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:COMPONENT_STATE error:NULL]) {
+        NSString *state = [COMPONENT_STATE stringByAppendingPathComponent:name];
+        NSURL *file = [NSURL fileURLWithPath:[state stringByAppendingPathComponent:@"Record.plist"]];
+        NSString *image = [NSDictionary dictionaryWithContentsOfURL:file error:NULL][@"image"];
+        if (![image hasPrefix:prefix]) {
+            continue;
+        }
+        if (image_attached(image) && (!image_request(
+                                          @{@"operation" : @"eject",
+                                            @"source" : image,
+                                            @"unmount" : @YES},
+                                          uid, 0, error) ||
+                                      *error)) {
+            return false;
+        }
+        if (!remove_if_present(state, error)) {
+            return false;
+        }
     }
-    NSString *path = [NSString stringWithFormat:@"%@/%@-v%@.%@", CRYPTEX_MOUNTS, component[@"bundle"],
-                                                component[@"version"], [NSUUID.UUID.UUIDString substringToIndex:6]];
-    return image_mount(source, volume, path, uid, error);
+    return true;
+}
+
+bool components_purge(NSString *directory, uid_t uid, NSError **error) {
+    pthread_mutex_lock(&lock);
+    bool result = purge(directory, uid, error);
+    pthread_mutex_unlock(&lock);
+    return result;
+}
+
+bool components_start(NSError **error) {
+    NSFileManager *manager = NSFileManager.defaultManager;
+    for (NSString *name in [manager contentsOfDirectoryAtPath:COMPONENT_STATE error:NULL]) {
+        NSString *state = [COMPONENT_STATE stringByAppendingPathComponent:name];
+        NSURL *file = [NSURL fileURLWithPath:[state stringByAppendingPathComponent:@"Record.plist"]];
+        NSString *image = [NSDictionary dictionaryWithContentsOfURL:file error:NULL][@"image"];
+        bool unused = !image || ![manager fileExistsAtPath:image];
+        if (!remove_if_present(unused ? state : [state stringByAppendingPathComponent:@"Partial"], error)) {
+            return false;
+        }
+    }
+    return true;
 }

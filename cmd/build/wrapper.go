@@ -28,6 +28,8 @@ type wrapper struct {
 	classes []string
 	// Frameworks and libraries that its sources use.
 	links []string
+	// Whether its sources use libarchive, which it contains because the system has no library of it.
+	archives bool
 	// Compiler and linker arguments beyond those of every wrapper.
 	cflags  []string
 	ldflags []string
@@ -64,6 +66,14 @@ func (w wrapper) build(b *builder, directory string, root string) error {
 	}
 	if len(entries) == 0 {
 		sources = directory
+	}
+	if w.archives {
+		archive, err := b.libarchive()
+		if err != nil {
+			return err
+		}
+		w.cflags = append(slices.Clone(w.cflags), "-I"+archive.headers)
+		w.ldflags = slices.Concat(w.ldflags, []string{"-Wl,-load_hidden," + archive.library}, archive.links)
 	}
 	objects, err := w.compile(b, directory, sources, entries)
 	if err != nil {
@@ -148,8 +158,9 @@ func (w wrapper) link(b *builder, directory string) ([]string, error) {
 	}
 	link = append(link, b.system("frameworks", "libsystem_swipterm.tbd"))
 	for _, name := range w.links {
-		if strings.HasPrefix(name, "lib") {
-			link = append(link, "-l"+strings.TrimPrefix(name, "lib"))
+		library, isLibrary := strings.CutPrefix(name, "lib")
+		if isLibrary {
+			link = append(link, "-l"+library)
 		} else {
 			link = append(link, "-framework", name)
 		}

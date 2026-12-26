@@ -106,12 +106,12 @@ OSStatus itemAdd(NSString *path, SecItemClass type, NSDictionary *attrs, NSData 
 
 OSStatus itemSearch(CFTypeRef refs, SecItemClass type, NSDictionary *attrs, NSMutableArray *results) {
     OSStatus failure = errSecItemNotFound;
+    bool searched = false;
     for (NSString *path in keychains(refs)) {
         if (![path isKindOfClass:NSString.class]) {
             return errSecInvalidKeychain;
         }
-        OSStatus status = keychainRead(path, false, ^OSStatus(NSMutableDictionary *db) {
-            NSDictionary *items = db[@"items"];
+        OSStatus status = keychainBrowse(path, ^OSStatus(NSDictionary *items) {
             NSArray *identifiers = items.allKeys;
             if (type == kSecPrivateKeyItemClass || type == kSecCertificateItemClass) {
                 identifiers =
@@ -126,14 +126,19 @@ OSStatus itemSearch(CFTypeRef refs, SecItemClass type, NSDictionary *attrs, NSMu
             }
             return 0;
         });
-        if (status) {
+        if (!status) {
+            searched = true;
+        } else if (status != errSecNoSuchKeychain) {
             failure = status;
         }
     }
-    return results.count ? 0 : failure;
+    return results.count ? 0 : searched ? errSecItemNotFound : failure;
 }
 
-static NSDictionary *resolveReference(id value) {
+NSDictionary *itemReference(id value) {
+    if ([value isKindOfClass:NSData.class]) {
+        value = decodeStore(value);
+    }
     if ([value isKindOfClass:NSDictionary.class]) {
         return value;
     }
@@ -166,7 +171,7 @@ static NSDictionary *resolveReference(id value) {
 }
 
 SEC OSStatus SecKeychainItemCreatePersistentReference(SecKeychainItemRef item, CFDataRef *out) {
-    NSDictionary *ref = resolveReference(Obj(item));
+    NSDictionary *ref = itemReference(Obj(item));
     if (!ref) {
         return errSecInvalidItemRef;
     }
@@ -185,28 +190,35 @@ SEC OSStatus SecKeychainItemCopyFromPersistentReference(CFDataRef persistent, Se
 }
 
 OSStatus itemRead(id value, bool write, OSStatus (^body)(NSMutableDictionary *item)) {
-    NSDictionary *ref = resolveReference(value);
+    NSDictionary *ref = itemReference(value);
     if (![ref[@"identifier"] isKindOfClass:NSString.class] || ![ref[@"keychain"] isKindOfClass:NSString.class]) {
         return errSecItemNotFound;
     }
-    OSStatus status = keychainRead(ref[@"keychain"], write, ^OSStatus(NSMutableDictionary *db) {
+    if (!write) {
+        return keychainBrowse(ref[@"keychain"], ^OSStatus(NSDictionary *items) {
+            NSMutableDictionary *record = items[ref[@"identifier"]];
+            return record ? body(record) : errSecItemNotFound;
+        });
+    }
+    OSStatus status = keychainRead(ref[@"keychain"], true, ^OSStatus(NSMutableDictionary *db) {
         NSMutableDictionary *record = db[@"items"][ref[@"identifier"]];
         if (!record) {
             return errSecItemNotFound;
         }
-        if (write && !itemAuthorized(record)) {
+        if (!itemAuthorized(record)) {
             return errSecAuthFailed;
         }
         OSStatus result = body(record);
-        if (write && !result) {
-            if (duplicate(db, record)) {
-                return errSecDuplicateItem;
-            }
-            record[@"modified"] = NSDate.date;
+        if (result) {
+            return result;
         }
-        return result;
+        if (duplicate(db, record)) {
+            return errSecDuplicateItem;
+        }
+        record[@"modified"] = NSDate.date;
+        return 0;
     });
-    if (!status && write) {
+    if (!status) {
         keychainEvent(kSecUpdateEvent, ref[@"keychain"], ref);
     }
     return status;
@@ -228,7 +240,7 @@ SEC OSStatus SecKeychainItemCreateFromContent(SecItemClass type, SecKeychainAttr
 }
 
 SEC OSStatus SecKeychainItemDelete(SecKeychainItemRef value) {
-    NSDictionary *ref = resolveReference(Obj(value));
+    NSDictionary *ref = itemReference(Obj(value));
     if (![ref[@"identifier"] isKindOfClass:NSString.class] || ![ref[@"keychain"] isKindOfClass:NSString.class]) {
         return errSecItemNotFound;
     }
@@ -250,7 +262,7 @@ SEC OSStatus SecKeychainItemDelete(SecKeychainItemRef value) {
 }
 
 SEC OSStatus SecKeychainItemCopyKeychain(SecKeychainItemRef item, SecKeychainRef *result) {
-    NSString *path = resolveReference(Obj(item))[@"keychain"];
+    NSString *path = itemReference(Obj(item))[@"keychain"];
     if (!path) {
         return errSecItemNotFound;
     }
@@ -290,6 +302,9 @@ SEC OSStatus SecKeychainItemCopyContent(SecKeychainItemRef item, SecItemClass *t
     return itemRead(Obj(item), false, ^OSStatus(NSMutableDictionary *record) {
         if (data && !itemAuthorized(record)) {
             return errSecAuthFailed;
+        }
+        if (data && !record[@"data"]) {
+            return errSecInteractionNotAllowed;
         }
         if (type) {
             *type = [record[@"class"] unsignedIntValue];

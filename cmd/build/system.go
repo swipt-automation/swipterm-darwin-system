@@ -18,10 +18,11 @@ import (
 )
 
 // The system is laid out like the macOS system volume and every container shows it read-only: its root entries make
-// the root directory of a container, the data volume of a container is mounted at each firmlink, and
-// System/Library/Templates/Data holds what a new data volume starts with.
+// the root directory of a container, the data volume of a container is mounted at System/Volumes/Data and shows its
+// directories at each firmlink, and System/Library/Templates/Data holds what a new data volume starts with.
 const (
 	templateRoot  = "System/Library/Templates/Data"
+	dataVolume    = "System/Volumes/Data"
 	firmlinksPath = "usr/share/firmlinks"
 	classesPath   = "usr/share/objc-classes"
 	manifestPath  = "manifest"
@@ -30,12 +31,13 @@ const (
 
 // The guest paths backed by the data volume, each by the data volume directory of the same name.
 var firmlinks = []string{
-	"Applications", "Library", "System/Library/AssetsV2", "System/Library/Caches", "Users", "Volumes", "cores", "opt",
-	"private", "usr/local",
+	"Applications", "Library", "System/Library/AssetsV2", "System/Library/Caches",
+	"System/Library/CoreServices/CoreTypes.bundle/Contents/Library", "Users", "Volumes", "cores", "opt", "private",
+	"usr/local",
 }
 
 var systemDirectories = []string{
-	"System/Library/CoreServices", uiSoundsPath, "bin", "dev", "sbin",
+	"System/Library/CoreServices", uiSoundsPath, dataVolume, "bin", "dev", "sbin",
 	"usr/bin", "usr/lib", "usr/libexec", "usr/sbin", "usr/share",
 }
 
@@ -57,11 +59,7 @@ var systemSymlinks = map[string]string{
 	"usr/bin/pbpaste": "../local/bin/pbpaste",
 	"System/Applications/Swipterm Browser.app/Contents/MacOS/open": "/usr/local/bin/open",
 	"System/Library/CoreServices/.SystemVersionPlatform.plist":     "SystemVersion.plist",
-	// Homebrew relocates the shebangs of its bottles to the versioned path.
-	"usr/bin/perl":     "../../opt/homebrew/bin/perl",
-	"usr/bin/perl5.34": "../../opt/homebrew/bin/perl",
 	// Xcode's optional system components live on the writable data volume.
-	"System/Library/CoreServices/CoreTypes.bundle":              "../../../Library/Apple/System/Library/CoreServices/CoreTypes.bundle",
 	"System/Library/PrivateFrameworks/AirTrafficHost.framework": "../../../Library/Apple/System/Library/PrivateFrameworks/AirTrafficHost.framework",
 	"System/Library/PrivateFrameworks/CryptexKitHost.framework": "../../../Library/Apple/System/Library/PrivateFrameworks/CryptexKitHost.framework",
 	"System/Library/PrivateFrameworks/DeviceLink.framework":     "../../../Library/Apple/System/Library/PrivateFrameworks/DeviceLink.framework",
@@ -94,8 +92,8 @@ var alertSounds = map[string]string{
 var templateDirectories = []string{
 	"Library/Application Support", "Library/Caches", "Library/Keychains", "Library/LaunchAgents",
 	"Library/LaunchDaemons", "Library/Preferences", "Users/Shared", "private/etc/paths.d", "private/etc/sudoers.d",
-	"private/tmp", "private/var/db", "private/var/empty", "private/var/folders", "private/var/log", "private/var/root",
-	"private/var/run", "private/var/tmp",
+	"private/tmp", "private/var/db", "private/var/db/lockdown", "private/var/empty", "private/var/folders",
+	"private/var/log", "private/var/root", "private/var/run", "private/var/tmp",
 }
 
 type attributes struct {
@@ -116,6 +114,7 @@ var attributeOverrides = map[string]attributes{
 	templateRoot + "/private/etc/sudoers":        {0, 0, 0o440},
 	templateRoot + "/private/tmp":                {0, 0, 0o1777},
 	templateRoot + "/private/var/db/dslocal":     {0, 0, 0o700},
+	templateRoot + "/private/var/db/lockdown":    {213, 213, 0o701},
 	templateRoot + "/private/var/empty":          {0, 3, 0o755},
 	templateRoot + "/private/var/root":           {0, 0, 0o750},
 	templateRoot + "/private/var/run":            {0, 1, 0o775},
@@ -157,7 +156,7 @@ func (b *builder) writeSystem() error {
 	for _, name := range systemMountPoints {
 		files[name] = nil
 	}
-	files[firmlinksPath] = []byte(strings.Join(common.Map(firmlinks, func(name string) string { return "/" + name + "\t" + name + "\n" }), ""))
+	files[firmlinksPath] = []byte("/" + dataVolume + "\t\n" + strings.Join(common.Map(firmlinks, func(name string) string { return "/" + name + "\t" + name + "\n" }), ""))
 	classes, err := b.classTable()
 	if err != nil {
 		return err
@@ -186,7 +185,7 @@ func (b *builder) writeSystem() error {
 			return err
 		}
 	}
-	err = s.addTree(pkg{ship: []string{"System/", "private/"}}, b.system("root"))
+	err = s.addTree(pkg{ship: []string{"Library/", "System/", "private/"}}, b.system("root"))
 	if err != nil {
 		return err
 	}
@@ -249,14 +248,14 @@ func (s *system) symlink(name string, target string) error {
 	return s.add(name, &entry{header: tar.Header{Typeflag: tar.TypeSymlink, Linkname: target, Mode: 0o755}})
 }
 
-// systemPath places an installed path: what is below private/ belongs to the data volume template.
+// systemPath places an installed path: what is below Library/ and private/ belongs to the data volume template.
 func systemPath(name string) string {
 	for _, directory := range []string{"etc", "tmp", "var"} {
 		if strings.HasPrefix(name, directory+"/") {
 			name = "private/" + name
 		}
 	}
-	if strings.HasPrefix(name, "private/") {
+	if strings.HasPrefix(name, "Library/") || strings.HasPrefix(name, "private/") {
 		return templateRoot + "/" + name
 	}
 	return name

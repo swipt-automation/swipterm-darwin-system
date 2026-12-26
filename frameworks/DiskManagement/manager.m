@@ -62,23 +62,6 @@ SWIPTERM_EXPORT
     return disk;
 }
 
-static NSDictionary *attachedImage(NSString *device, NSString *mount, NSError **error) {
-    NSArray *images = storage_request(@{@"operation" : @"images"}, nil, error);
-    for (NSDictionary *image in images) {
-        if (device && ![[NSString stringWithFormat:@"disk%@", image[@"device"]] isEqual:device]) {
-            continue;
-        }
-        if (mount && ![image[@"mount"] isEqual:mount]) {
-            continue;
-        }
-        return image;
-    }
-    if (images) {
-        *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:ENODEV userInfo:nil];
-    }
-    return nil;
-}
-
 static BOOL diskResult(NSDictionary **out, NSString *action, NSString *target, int code, pid_t pid) {
     if (out) {
         NSMutableDictionary *result = [@{@"Action" : action, @"Target" : target} mutableCopy];
@@ -126,7 +109,7 @@ static BOOL diskResult(NSDictionary **out, NSString *action, NSString *target, i
     }
     NSTimeInterval deadline = NSDate.timeIntervalSinceReferenceDate + timeout;
     NSError *issue = nil;
-    NSDictionary *image = attachedImage(device, nil, &issue);
+    NSDictionary *image = storage_image(device, nil, &issue);
     if ([image[@"mount"] isEqual:path]) {
         if (error) {
             *error = @{@"Action" : @"Mount", @"Target" : device};
@@ -153,7 +136,7 @@ static BOOL diskResult(NSDictionary **out, NSString *action, NSString *target, i
     if (!url.isFileURL || !path.isAbsolutePath) {
         return diskResult(error, @"Unmount", target, EINVAL, 0);
     }
-    NSDictionary *image = attachedImage(nil, path, &issue);
+    NSDictionary *image = storage_image(nil, path, &issue);
     id result = image ? storage_request(@{
         @"operation" : @"unmount",
         @"source" : image[@"source"],
@@ -174,7 +157,7 @@ static BOOL diskResult(NSDictionary **out, NSString *action, NSString *target, i
         return diskResult(error, @"Eject", device, -69812, 0);
     }
     NSError *issue = nil;
-    NSDictionary *image = attachedImage(device, nil, &issue);
+    NSDictionary *image = storage_image(device, nil, &issue);
     id result = image ? storage_request(@{
         @"operation" : @"eject",
         @"source" : image[@"source"],

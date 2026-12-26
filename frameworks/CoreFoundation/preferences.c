@@ -17,6 +17,7 @@
 #define ARGUMENT_DOMAIN "NSArgumentDomain"
 #define REGISTRATION_DOMAIN "NSRegistrationDomain"
 #define BY_HOST_SUFFIX ".00000000-0000-0000-0000-000000000000.plist"
+#define SHARED_DIRECTORY "/Library/Preferences/"
 
 // MARK: - Files
 
@@ -62,7 +63,7 @@ static bool domain_file(preference_search *search, CFStringRef domain, bool all_
     if (!all_users && search->home[0] == '\0' && !guest_home(search->home)) {
         return false;
     }
-    return preference_path(all_users ? "" : search->home, name, by_host, path);
+    return preference_path(all_users ? "" : search->home, name, by_host && !all_users, path);
 }
 
 static CFMutableDictionaryRef empty_values(void) {
@@ -122,7 +123,7 @@ static bool file_write(const char *path, CFDictionaryRef values) {
     int fd = mkstemp(temporary);
     bool written = fd >= 0 && write(fd, CFDataGetBytePtr(data), (size_t)CFDataGetLength(data)) == CFDataGetLength(data);
     if (fd >= 0) {
-        fchmod(fd, 0600);
+        fchmod(fd, strncmp(path, SHARED_DIRECTORY, strlen(SHARED_DIRECTORY)) == 0 ? 0644 : 0600);
         written = close(fd) == 0 && written;
     }
     CFRelease(data);
@@ -340,7 +341,7 @@ static CFArrayRef suites_of(CFStringRef domain) {
     return list;
 }
 
-static const bool search_places[][2] = {{false, false}, {false, true}, {true, false}};
+static const bool search_places[][2] = {{false, true}, {false, false}, {true, false}};
 
 static CFPropertyListRef search_domain(preference_search *search, CFStringRef domain, CFStringRef key) {
     for (size_t index = 0; index < sizeof(search_places) / sizeof(search_places[0]); ++index) {
@@ -372,11 +373,7 @@ EXPORT CFPropertyListRef CFPreferencesCopyAppValue(CFStringRef key, CFStringRef 
         return nullptr;
     }
     CFStringRef domain = domain_name(application);
-    CFStringRef current = current_application();
-    bool is_current = CFEqual(domain, current);
-    CFRelease(current);
-
-    CFPropertyListRef value = is_current ? volatile_value(CFSTR(ARGUMENT_DOMAIN), key) : nullptr;
+    CFPropertyListRef value = volatile_value(CFSTR(ARGUMENT_DOMAIN), key);
     preference_search search = {};
     if (value == nullptr) {
         value = search_domain(&search, domain, key);
@@ -398,10 +395,6 @@ EXPORT CFPropertyListRef CFPreferencesCopyAppValue(CFStringRef key, CFStringRef 
 
 EXPORT CFDictionaryRef _CFPrefsCopyAppDictionary(CFStringRef application) {
     CFStringRef domain = domain_name(application);
-    CFStringRef current = current_application();
-    bool is_current = CFEqual(domain, current);
-    CFRelease(current);
-
     CFMutableDictionaryRef result = empty_values();
     CFDictionaryRef registration = volatile_copy(CFSTR(REGISTRATION_DOMAIN));
     dictionary_merge(result, registration);
@@ -421,12 +414,10 @@ EXPORT CFDictionaryRef _CFPrefsCopyAppDictionary(CFStringRef application) {
     merge_domain(&search, result, domain);
     CFRelease(domain);
 
-    if (is_current) {
-        CFDictionaryRef arguments = volatile_copy(CFSTR(ARGUMENT_DOMAIN));
-        dictionary_merge(result, arguments);
-        if (arguments != nullptr) {
-            CFRelease(arguments);
-        }
+    CFDictionaryRef arguments = volatile_copy(CFSTR(ARGUMENT_DOMAIN));
+    dictionary_merge(result, arguments);
+    if (arguments != nullptr) {
+        CFRelease(arguments);
     }
     return result;
 }
@@ -673,7 +664,7 @@ EXPORT CFArrayRef CFPreferencesCopyApplicationList(CFStringRef user, CFStringRef
     if (!any_user(user) && !guest_home(home)) {
         return CFArrayCreate(nullptr, nullptr, 0, &kCFTypeArrayCallBacks);
     }
-    bool by_host = current_host(host);
+    bool by_host = current_host(host) && !any_user(user);
     char directory[PATH_MAX];
     const char *format = by_host ? "%s/Library/Preferences/ByHost" : "%s/Library/Preferences";
     if (snprintf(directory, sizeof(directory), format, any_user(user) ? "" : home) >= (int)sizeof(directory)) {

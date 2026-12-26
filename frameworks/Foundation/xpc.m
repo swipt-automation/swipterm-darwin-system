@@ -4,6 +4,10 @@
 @interface NSXPCConnection (SwiptermTransport)
 - (instancetype)_initWithCustomTransport:(id)transport;
 - (instancetype)initWithServiceName:(NSString *)name options:(NSUInteger)options;
+- (xpc_connection_t)_xpcConnection;
+- (void)_killConnection:(int)signal;
+- (void)_setUUID:(NSUUID *)uuid;
+- (void)_setTargetUserIdentifier:(uid_t)uid;
 @end
 
 @interface NSXPCListener (SwiptermTransport)
@@ -12,6 +16,9 @@
 @end
 
 extern void xpc_connection_get_audit_token(xpc_connection_t, audit_token_t *);
+extern void xpc_connection_kill(xpc_connection_t, int signal);
+extern void xpc_connection_set_instance(xpc_connection_t, const uuid_t);
+extern void xpc_connection_set_target_uid(xpc_connection_t, uid_t);
 
 // Foundation's _initWithCustomTransport: accepts the same messages and errors as libxpc.
 @interface SwiptermXPCTransport : NSObject
@@ -117,7 +124,7 @@ extern void xpc_connection_get_audit_token(xpc_connection_t, audit_token_t *);
 
 // A tail call to init may have the return address of a different image.
 // Record which side allocated the receiver, including inherited +alloc.
-static char guestConnection;
+static char guestConnection, transportConnection;
 static IMP originalAllocWithZone;
 
 static void *allocate_connection(Class cls, SEL selector, NSZone *zone) {
@@ -144,11 +151,36 @@ static void route_initializer(SEL selector) {
         xpc_connection_t connection = mach ? xpc_connection_create_mach_service(name.UTF8String, nil, flags)
                                            : xpc_connection_create(name.UTF8String, nil);
         client = [client _initWithCustomTransport:[[SwiptermXPCTransport alloc] initWithConnection:connection]];
+        objc_setAssociatedObject(client, &transportConnection, connection, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         object_setIvarWithStrongDefault(client, class_getInstanceVariable(NSXPCConnection.class, "_serviceName"),
                                         [name copy]);
         return (__bridge_retained void *)client;
     });
     method_setImplementation(method, replacement);
+}
+
+// Foundation raises an exception for these on a connection with a custom transport.
+static void route_connection_settings(void) {
+    Class cls = NSXPCConnection.class;
+    hook(cls, @selector(_xpcConnection), false, ^id(IMP original) {
+        return ^xpc_connection_t(NSXPCConnection *self) {
+            return objc_getAssociatedObject(self, &transportConnection)
+                       ?: ((xpc_connection_t (*)(id, SEL))original)(self, @selector(_xpcConnection));
+        };
+    });
+    hook(cls, @selector(_killConnection:), false, ^id(IMP original) {
+        return ^(NSXPCConnection *self, int signal) { xpc_connection_kill(self._xpcConnection, signal); };
+    });
+    hook(cls, @selector(_setUUID:), false, ^id(IMP original) {
+        return ^(NSXPCConnection *self, NSUUID *uuid) {
+            uuid_t bytes;
+            [uuid getUUIDBytes:bytes];
+            xpc_connection_set_instance(self._xpcConnection, bytes);
+        };
+    });
+    hook(cls, @selector(_setTargetUserIdentifier:), false, ^id(IMP original) {
+        return ^(NSXPCConnection *self, uid_t uid) { xpc_connection_set_target_uid(self._xpcConnection, uid); };
+    });
 }
 
 static NSXPCListener *service;
@@ -207,6 +239,7 @@ __attribute__((constructor)) static void xpc_init(void) {
     swipterm_objc_route(meta, @selector(alloc), (IMP)allocate_default);
     route_initializer(@selector(initWithServiceName:options:));
     route_initializer(@selector(initWithMachServiceName:options:));
+    route_connection_settings();
 
     Class listener = NSXPCListener.class;
     swipterm_objc_route(object_getClass(listener), @selector(serviceListener), (IMP)service_listener);

@@ -1,10 +1,20 @@
 #import "store.h"
 #include <CommonCrypto/CommonDigest.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pwd.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+
+void *hostSymbol(const char *name) {
+    static void *library;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        library = dlopen("@host/System/Library/Frameworks/Security.framework/Versions/A/Security", RTLD_LAZY);
+    });
+    return library ? dlsym(library, name) : NULL;
+}
 
 NSString *storeDirectory(bool system) {
     NSString *library = @"/Library";

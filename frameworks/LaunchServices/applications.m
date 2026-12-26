@@ -10,33 +10,42 @@
 
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 
-#define LS_KEY(name) SWIPTERM_EXPORT const CFStringRef _kLS##name##Key = CFSTR(#name)
-LS_KEY(ASN);
-LS_KEY(ApplicationForegroundType);
-LS_KEY(ApplicationType);
-LS_KEY(BundleIdentifierLowerCase);
-LS_KEY(BundlePath);
-LS_KEY(DataContainerPersonalityIcon);
-LS_KEY(DisplayName);
-LS_KEY(OpenOptionActivate);
-LS_KEY(OpenOptionArchitecture);
-LS_KEY(OpenOptionArchitectureSubtype);
-LS_KEY(OpenOptionArguments);
-LS_KEY(OpenOptionEnvironmentVariables);
-LS_KEY(OpenOptionIncludeCurrentEnvironmentValues);
-LS_KEY(OpenOptionLaunchStdErrPath);
-LS_KEY(OpenOptionLaunchStdInPath);
-LS_KEY(OpenOptionLaunchStdOutPath);
-LS_KEY(OpenOptionPreferRunningInstance);
-LS_KEY(OpenOptionStopProcess);
-LS_KEY(OpenOptionWaitForApplicationToCheckIn);
-LS_KEY(PID);
-LS_KEY(PermittedFrontASNsArray);
-LS_KEY(SessionAttributes);
+#define LS_KEY(name, value) SWIPTERM_EXPORT const CFStringRef _kLS##name##Key = CFSTR(value)
+LS_KEY(ASN, "LSASN");
+LS_KEY(ApplicationBackgroundOnlyType, "BackgroundOnly");
+LS_KEY(ApplicationForegroundType, "Foreground");
+LS_KEY(ApplicationType, "ApplicationType");
+LS_KEY(ApplicationUIElementType, "UIElement");
+LS_KEY(BundleIdentifierLowerCase, "BundleIdentifierLowerCase");
+LS_KEY(BundlePath, "LSBundlePath");
+LS_KEY(DataContainerPersonalityIcon, "icon");
+LS_KEY(DisplayName, "LSDisplayName");
+LS_KEY(ExecutablePath, "CFBundleExecutablePath");
+LS_KEY(PID, "pid");
+LS_KEY(PermittedFrontASNsArray, "LSPermittedFrontASNs");
+LS_KEY(SessionAttributes, "LSSessionAttributes");
+
+#define LS_OPTION(name) LS_KEY(OpenOption##name, "_kLSOpenOption" #name "Key")
+LS_OPTION(Activate);
+LS_OPTION(AddToRecents);
+LS_OPTION(Architecture);
+LS_OPTION(ArchitectureSubtype);
+LS_OPTION(Arguments);
+LS_OPTION(BackgroundLaunch);
+LS_OPTION(EnvironmentVariables);
+LS_OPTION(Hide);
+LS_OPTION(IncludeCurrentEnvironmentValues);
+LS_OPTION(LaunchStdErrPath);
+LS_OPTION(LaunchStdInPath);
+LS_OPTION(LaunchStdOutPath);
+LS_OPTION(PreferRunningInstance);
+LS_OPTION(StopProcess);
+LS_OPTION(WaitForApplicationToCheckIn);
 
 static NSString *const signatures = @"LSTrustedCodeSignatures";
 static NSString *const registered = @"LSRegisteredApplications";
 static NSString *const handlers = @"LSURLSchemeHandlers";
+static NSString *const type_handlers = @"LSContentTypeHandlers";
 
 static NSUserDefaults *preferences(void) {
     static NSUserDefaults *defaults;
@@ -123,20 +132,24 @@ SWIPTERM_EXPORT OSStatus _LSUnregisterURL(CFURLRef url) {
     return swipterm_register_application((__bridge NSURL *)url, NO, nil);
 }
 
-static NSArray<NSString *> *applications(void) {
-    NSMutableOrderedSet *paths =
-        [NSMutableOrderedSet orderedSetWithArray:[preferences() arrayForKey:registered] ?: @[]];
-    for (NSString *base in @[
-             @"/Applications", @"/System/Applications",
-             [NSHomeDirectory() stringByAppendingPathComponent:@"Applications"],
-             @"/Applications/Xcode.app/Contents/Applications",
-             @"/Applications/Xcode.app/Contents/Developer/Applications"
-         ]) {
-        for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:base error:nil]) {
-            if ([name.pathExtension.lowercaseString isEqual:@"app"]) {
-                [paths addObject:[base stringByAppendingPathComponent:name]];
-            }
+static void add_applications(NSMutableOrderedSet<NSString *> *paths, NSString *directory) {
+    for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:directory error:nil]) {
+        if ([name.pathExtension.lowercaseString isEqual:@"app"]) {
+            [paths addObject:[directory stringByAppendingPathComponent:name]];
         }
+    }
+}
+
+static NSArray<NSString *> *applications(void) {
+    NSMutableOrderedSet<NSString *> *paths =
+        [NSMutableOrderedSet orderedSetWithArray:[preferences() arrayForKey:registered] ?: @[]];
+    add_applications(paths, @"/Applications");
+    add_applications(paths, @"/System/Applications");
+    add_applications(paths, [NSHomeDirectory() stringByAppendingPathComponent:@"Applications"]);
+    // Every Xcode brings applications of its own, wherever it is installed.
+    for (NSString *path in paths.array) {
+        add_applications(paths, [path stringByAppendingPathComponent:@"Contents/Applications"]);
+        add_applications(paths, [path stringByAppendingPathComponent:@"Contents/Developer/Applications"]);
     }
     return paths.array;
 }
@@ -204,11 +217,10 @@ static BOOL supports(NSDictionary *info, NSString *scheme, NSString *uti, NSStri
 
 static NSArray *identifiers(NSString *scheme, NSString *uti, LSRolesMask roles) {
     NSMutableOrderedSet *result = [NSMutableOrderedSet orderedSet];
-    if (scheme) {
-        NSString *preferred = [preferences() dictionaryForKey:handlers][scheme.lowercaseString];
-        if (preferred) {
-            [result addObject:preferred];
-        }
+    NSString *preferred = scheme ? [preferences() dictionaryForKey:handlers][scheme.lowercaseString]
+                                 : [preferences() dictionaryForKey:type_handlers][uti.lowercaseString];
+    if (preferred) {
+        [result addObject:preferred];
     }
     for (NSString *path in applications()) {
         NSDictionary *info = info_for(path);
@@ -227,29 +239,46 @@ SWIPTERM_EXPORT CFStringRef LSCopyDefaultHandlerForURLScheme(CFStringRef scheme)
     return (__bridge_retained CFStringRef)identifiers((__bridge NSString *)scheme, nil, kLSRolesAll).firstObject;
 }
 
-SWIPTERM_EXPORT OSStatus LSSetDefaultHandlerForURLScheme(CFStringRef scheme, CFStringRef identifier) {
-    if (!scheme || !identifier) {
+static OSStatus set_handler(NSString *map, CFStringRef key, CFStringRef identifier) {
+    if (!key || !identifier) {
         return paramErr;
     }
     @synchronized(preferences()) {
-        NSMutableDictionary *map =
-            [[preferences() dictionaryForKey:handlers] mutableCopy] ?: [NSMutableDictionary dictionary];
-        map[((__bridge NSString *)scheme).lowercaseString] = (__bridge NSString *)identifier;
-        [preferences() setObject:map forKey:handlers];
+        NSMutableDictionary *entries =
+            [[preferences() dictionaryForKey:map] mutableCopy] ?: [NSMutableDictionary dictionary];
+        entries[((__bridge NSString *)key).lowercaseString] = (__bridge NSString *)identifier;
+        [preferences() setObject:entries forKey:map];
     }
     return noErr;
+}
+
+SWIPTERM_EXPORT OSStatus LSSetDefaultHandlerForURLScheme(CFStringRef scheme, CFStringRef identifier) {
+    return set_handler(handlers, scheme, identifier);
+}
+
+SWIPTERM_EXPORT OSStatus LSSetDefaultRoleHandlerForContentType(CFStringRef type, LSRolesMask roles,
+                                                               CFStringRef identifier) {
+    (void)roles;
+    return set_handler(type_handlers, type, identifier);
 }
 
 SWIPTERM_EXPORT CFArrayRef LSCopyAllRoleHandlersForContentType(CFStringRef type, LSRolesMask roles) {
     return (__bridge_retained CFArrayRef)identifiers(nil, (__bridge NSString *)type, roles);
 }
 
+SWIPTERM_EXPORT CFStringRef LSCopyDefaultRoleHandlerForContentType(CFStringRef type, LSRolesMask roles) {
+    return (__bridge_retained CFStringRef)identifiers(nil, (__bridge NSString *)type, roles).firstObject;
+}
+
 SWIPTERM_EXPORT CFURLRef LSCopyDefaultApplicationURLForContentType(CFStringRef type, LSRolesMask roles,
                                                                    CFErrorRef *error) {
-    NSArray *urls = matching(^BOOL(NSString *path, NSDictionary *info) {
-        (void)path;
-        return supports(info, nil, (__bridge NSString *)type, nil, roles);
-    });
+    NSArray *urls = nil;
+    for (NSString *identifier in identifiers(nil, (__bridge NSString *)type, roles)) {
+        urls = CFBridgingRelease(LSCopyApplicationURLsForBundleIdentifier((__bridge CFStringRef)identifier, nullptr));
+        if (urls.count) {
+            break;
+        }
+    }
     if (!urls.count) {
         no_app(error);
     }
@@ -262,12 +291,13 @@ SWIPTERM_EXPORT CFArrayRef LSCopyApplicationURLsForURL(CFURLRef ref, LSRolesMask
         return (__bridge_retained CFArrayRef) @[ url ];
     }
     NSString *scheme = url.isFileURL ? nil : url.scheme;
-    NSString *preferred = scheme ? [preferences() dictionaryForKey:handlers][scheme.lowercaseString] : nil;
     NSString *uti = nil;
     if (url.isFileURL && url.pathExtension.length) {
         uti = CFBridgingRelease(UTTypeCreatePreferredIdentifierForTag(
             kUTTagClassFilenameExtension, (__bridge CFStringRef)url.pathExtension, nullptr));
     }
+    NSString *preferred = scheme ? [preferences() dictionaryForKey:handlers][scheme.lowercaseString]
+                                 : [preferences() dictionaryForKey:type_handlers][uti.lowercaseString];
     NSMutableArray *urls = [matching(^BOOL(NSString *path, NSDictionary *info) {
         (void)path;
         return supports(info, scheme, uti, url.pathExtension, roles);
@@ -295,7 +325,7 @@ SWIPTERM_EXPORT OSStatus LSFindApplicationForInfo(OSType creator, CFStringRef id
         if (identifier && ![info[@"CFBundleIdentifier"] isEqual:(__bridge NSString *)identifier]) {
             return NO;
         }
-        if (name && ![path.lastPathComponent isEqual:(__bridge NSString *)name]) {
+        if (name && [path.lastPathComponent caseInsensitiveCompare:(__bridge NSString *)name] != NSOrderedSame) {
             return NO;
         }
         if (creator && UTGetOSTypeFromString((__bridge CFStringRef)info[@"CFBundleSignature"]) != creator) {
@@ -333,19 +363,36 @@ SWIPTERM_EXPORT OSStatus LSCopyItemInfoForURL(CFURLRef ref, LSRequestedInfo requ
     return noErr;
 }
 
+// Nil for a process that is not the executable of an application, as command line tools inside of one.
 static NSDictionary *running_info(pid_t pid) {
     char executable[PROC_PIDPATHINFO_MAXSIZE];
     if (proc_pidpath(pid, executable, sizeof(executable)) <= 0) {
         return nil;
     }
     NSString *path = @(executable);
-    NSRange suffix = [path rangeOfString:@".app/" options:NSBackwardsSearch];
-    NSString *bundle = suffix.location == NSNotFound ? path : [path substringToIndex:NSMaxRange(suffix) - 1];
-    NSDictionary *info = info_for(bundle);
-    return @{@"PID":@(pid), @"ASN":@(pid), @"BundlePath":bundle,
-             @"DisplayName":info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"] ?: path.lastPathComponent,
-             @"BundleIdentifierLowerCase":[info[@"CFBundleIdentifier"] lowercaseString] ?: @"",
-             @"ApplicationType":@"ApplicationForegroundType"};
+    NSString *directory = path.stringByDeletingLastPathComponent;
+    NSString *bundle = directory.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent;
+    if (![directory hasSuffix:@".app/Contents/MacOS"]) {
+        return nil;
+    }
+    NSDictionary *properties = info_for(bundle);
+    if (![properties[@"CFBundleExecutable"] isEqual:path.lastPathComponent]) {
+        return nil;
+    }
+    NSMutableDictionary *info = [properties mutableCopy];
+    NSString *name = properties[@"CFBundleDisplayName"]
+                         ?: properties[@"CFBundleName"] ?: bundle.lastPathComponent.stringByDeletingPathExtension;
+    CFStringRef type = [properties[@"LSBackgroundOnly"] boolValue] ? _kLSApplicationBackgroundOnlyTypeKey
+                       : [properties[@"LSUIElement"] boolValue]    ? _kLSApplicationUIElementTypeKey
+                                                                   : _kLSApplicationForegroundTypeKey;
+    info[(__bridge NSString *)_kLSPIDKey] = @(pid);
+    info[(__bridge NSString *)_kLSASNKey] = @(pid);
+    info[(__bridge NSString *)_kLSBundlePathKey] = bundle;
+    info[(__bridge NSString *)_kLSExecutablePathKey] = path;
+    info[(__bridge NSString *)_kLSDisplayNameKey] = name;
+    info[(__bridge NSString *)_kLSBundleIdentifierLowerCaseKey] = [properties[@"CFBundleIdentifier"] lowercaseString];
+    info[(__bridge NSString *)_kLSApplicationTypeKey] = (__bridge NSString *)type;
+    return info;
 }
 
 static NSArray *matching_processes(NSUInteger count, CFStringRef *keys, CFTypeRef *values) {
@@ -365,7 +412,7 @@ static NSArray *matching_processes(NSUInteger count, CFStringRef *keys, CFTypeRe
             }
         }
         if (matches) {
-            [results addObject:info[@"ASN"]];
+            [results addObject:info[(__bridge NSString *)_kLSASNKey]];
         }
     }
     return results;
@@ -396,10 +443,12 @@ SWIPTERM_EXPORT void _LSASNExtractHighAndLowParts(CFTypeRef asn, uint32_t *high,
 
 SWIPTERM_EXPORT CFTypeRef _LSGetCurrentApplicationASN(void) {
     static NSNumber *current;
-    if (current.intValue != getpid()) {
-        current = @(getpid());
+    @synchronized(preferences()) {
+        if (current.intValue != getpid()) {
+            current = running_info(getpid())[(__bridge NSString *)_kLSASNKey];
+        }
+        return (__bridge CFTypeRef)current;
     }
-    return (__bridge CFTypeRef)current;
 }
 
 SWIPTERM_EXPORT CFArrayRef _LSCopyRunningApplicationArray(int session) {
@@ -431,6 +480,11 @@ SWIPTERM_EXPORT CFTypeRef _LSCopyApplicationInformationItem(int session, CFTypeR
     return (__bridge_retained CFTypeRef)info[(__bridge NSString *)key];
 }
 
+static NSFileHandle *output_file(NSString *path) {
+    int file = open(path.fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0666);
+    return file < 0 ? nil : [[NSFileHandle alloc] initWithFileDescriptor:file closeOnDealloc:YES];
+}
+
 static pid_t open_urls(NSArray<NSURL *> *items, NSURL *application, NSDictionary *options, NSError **error) {
     if (!application) {
         application = CFBridgingRelease(
@@ -446,36 +500,30 @@ static pid_t open_urls(NSArray<NSURL *> *items, NSURL *application, NSDictionary
     NSTask *task = [NSTask new];
     task.executableURL =
         [application URLByAppendingPathComponent:[@"Contents/MacOS" stringByAppendingPathComponent:name]];
-    NSMutableArray *args = [options[@"OpenOptionArguments"] mutableCopy] ?: [NSMutableArray array];
+    NSMutableArray *args =
+        [options[(__bridge NSString *)_kLSOpenOptionArgumentsKey] mutableCopy] ?: [NSMutableArray array];
     for (NSURL *url in items) {
         if (![url isEqual:application]) {
             [args addObject:url.isFileURL ? url.path : url.absoluteString];
         }
     }
     task.arguments = args;
-    NSMutableDictionary *environment = [options[@"OpenOptionIncludeCurrentEnvironmentValues"] isEqual:@NO]
-                                           ? [NSMutableDictionary dictionary]
-                                           : [NSProcessInfo.processInfo.environment mutableCopy];
-    if (options[@"OpenOptionEnvironmentVariables"]) {
-        [environment addEntriesFromDictionary:options[@"OpenOptionEnvironmentVariables"]];
-    }
+    BOOL inherits = ![options[(__bridge NSString *)_kLSOpenOptionIncludeCurrentEnvironmentValuesKey] isEqual:@NO];
+    NSMutableDictionary *environment =
+        inherits ? [NSProcessInfo.processInfo.environment mutableCopy] : [NSMutableDictionary dictionary];
+    [environment addEntriesFromDictionary:options[(__bridge NSString *)_kLSOpenOptionEnvironmentVariablesKey] ?: @{}];
     task.environment = environment;
-    for (NSString *key in
-         @[ @"OpenOptionLaunchStdInPath", @"OpenOptionLaunchStdOutPath", @"OpenOptionLaunchStdErrPath" ]) {
-        NSString *path = options[key];
-        if (!path) {
-            continue;
-        }
-        if ([key hasSuffix:@"InPath"]) {
-            task.standardInput = [NSFileHandle fileHandleForReadingAtPath:path];
-        } else {
-            NSFileHandle *file = [NSFileHandle fileHandleForWritingAtPath:path];
-            if ([key hasSuffix:@"OutPath"]) {
-                task.standardOutput = file;
-            } else {
-                task.standardError = file;
-            }
-        }
+    NSString *input = options[(__bridge NSString *)_kLSOpenOptionLaunchStdInPathKey];
+    NSString *output = options[(__bridge NSString *)_kLSOpenOptionLaunchStdOutPathKey];
+    NSString *errors = options[(__bridge NSString *)_kLSOpenOptionLaunchStdErrPathKey];
+    if (input) {
+        task.standardInput = [NSFileHandle fileHandleForReadingAtPath:input];
+    }
+    if (output) {
+        task.standardOutput = output_file(output);
+    }
+    if (errors) {
+        task.standardError = output_file(errors);
     }
     return [task launchAndReturnError:error] ? task.processIdentifier : -1;
 }
@@ -528,8 +576,9 @@ SWIPTERM_EXPORT OSStatus LSOpenURLsWithRole(CFArrayRef urls, LSRolesMask roles, 
             }
             app = [NSURL fileURLWithPath:@((const char *)name)];
         }
-        options[@"OpenOptionArguments"] = (__bridge NSArray *)params->argv;
-        options[@"OpenOptionEnvironmentVariables"] = (__bridge NSDictionary *)params->environment;
+        options[(__bridge NSString *)_kLSOpenOptionArgumentsKey] = (__bridge NSArray *)params->argv;
+        options[(__bridge NSString *)_kLSOpenOptionEnvironmentVariablesKey] =
+            (__bridge NSDictionary *)params->environment;
     }
     if (!app && items.count) {
         app =

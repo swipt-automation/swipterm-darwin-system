@@ -1,5 +1,4 @@
 #import "codesign.h"
-#import "timestamp.h"
 
 const char *const digest_names[] = {nullptr, "sha1", "sha256", "sha256T", "sha384", "sha512", nullptr};
 
@@ -127,7 +126,7 @@ static void directory_details(NSDictionary *info, int verbose) {
     fprintf(stderr, "CDHash=%s\n", hex_string(info[KEY(kSecCodeInfoUnique)]).UTF8String);
 }
 
-static void details(SecStaticCodeRef code, NSDictionary *info, const display_options *options) {
+static void details(NSDictionary *info, const display_options *options) {
     fprintf(stderr, "Identifier=%s\nFormat=%s\n", [info[KEY(kSecCodeInfoIdentifier)] UTF8String],
             [info[KEY(kSecCodeInfoFormat)] UTF8String]);
     directory_details(info, options->verbose);
@@ -176,8 +175,7 @@ static void details(SecStaticCodeRef code, NSDictionary *info, const display_opt
         fputs("Sealed Resources=none\n", stderr);
     }
     if (!options->requirements) {
-        NSData *data = info[KEY(kSecCodeInfoRequirementData)]
-                           ?: CFBridgingRelease(SecCodeCopyComponent((SecCodeRef)code, CSSLOT_REQUIREMENTS, nullptr));
+        NSData *data = info[KEY(kSecCodeInfoRequirementData)];
         if (data.length >= sizeof(CS_SuperBlob)) {
             const CS_SuperBlob *requirements = data.bytes;
             fprintf(stderr, "Internal requirements count=%u size=%zu\n", ntohl(requirements->count), data.length);
@@ -185,12 +183,8 @@ static void details(SecStaticCodeRef code, NSDictionary *info, const display_opt
             fputs("Internal requirements=none\n", stderr);
         }
     }
-    if (options->lightweight && info[@"default-designated-lwcr"]) {
+    if (options->lightweight && info[KEY(kSecCodeInfoDefaultDesignatedLightweightCodeRequirement)]) {
         fputs("Default Designated Lightweight Code Requirement:\n", stderr);
-    }
-    if (options->verbose >= 2 && info[@"total-signatures"]) {
-        fprintf(stderr, "Total signatures=%d\nChosen signature=%d\n", [info[@"total-signatures"] intValue],
-                [info[@"chosen-signature"] intValue]);
     }
 }
 
@@ -233,9 +227,6 @@ static void write_entitlements(NSDictionary *info, const display_options *option
         fputs("warning: Specifying ':' in the path is deprecated and will not work in a future release\n", stderr);
     }
     NSData *data = payload(info[KEY(kSecCodeInfoEntitlementsDER)]);
-    if (!data && info[KEY(kSecCodeInfoEntitlementsDict)]) {
-        data = serialize_der(info[KEY(kSecCodeInfoEntitlementsDict)]);
-    }
     if (!data) {
         return;
     }
@@ -276,24 +267,8 @@ OSStatus display(SecStaticCodeRef code, const display_options *options) {
     }
     NSURL *executable = info[KEY(kSecCodeInfoMainExecutable)];
     fprintf(stderr, "Executable=%s\n", executable.path.fileSystemRepresentation);
-    if ((options->verbose || options->certificates) && info[KEY(kSecCodeInfoCertificates)] &&
-        !info[KEY(kSecCodeInfoTimestamp)]) {
-        NSDate *timestamp;
-        status = signing_timestamp(info[KEY(kSecCodeInfoCMS)], info[KEY(kSecCodeInfoCertificates)], &timestamp);
-        if (status || timestamp) {
-            NSMutableDictionary *checked = [info mutableCopy];
-            if (status) {
-                // macOS withholds signer metadata if timestamp verification fails, even for display-only requests.
-                checked[KEY(kSecCodeInfoCertificates)] = nil;
-                checked[KEY(kSecCodeInfoTime)] = nil;
-            } else {
-                checked[KEY(kSecCodeInfoTimestamp)] = timestamp;
-            }
-            info = checked;
-        }
-    }
     if (options->verbose) {
-        details(code, info, options);
+        details(info, options);
     }
     if (options->requirements) {
         status = write_requirements(code, options->requirements);
@@ -301,8 +276,8 @@ OSStatus display(SecStaticCodeRef code, const display_options *options) {
             return status;
         }
     }
-    if (options->lightweight && info[@"default-designated-lwcr"]) {
-        print_constraint(encode_constraint(info[@"default-designated-lwcr"], 0), 0);
+    if (options->lightweight && info[KEY(kSecCodeInfoDefaultDesignatedLightweightCodeRequirement)]) {
+        print_constraint(encode_constraint(info[KEY(kSecCodeInfoDefaultDesignatedLightweightCodeRequirement)], 0), 0);
     }
     if (options->entitlements) {
         write_entitlements(info, options);

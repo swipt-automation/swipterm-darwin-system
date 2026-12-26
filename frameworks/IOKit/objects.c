@@ -12,6 +12,7 @@ typedef enum : uint8_t {
     // An iterator over what a program waits for.
     OBJECT_NOTIFICATION,
     OBJECT_INTEREST,
+    OBJECT_POWER,
 } object_kind;
 
 typedef struct object {
@@ -290,6 +291,27 @@ EXPORT kern_return_t IOServiceAddInterestNotification(IONotificationPortRef port
     *notification = add_reference(interest);
     pthread_mutex_unlock(&registry_lock);
     return KERN_SUCCESS;
+}
+
+// MARK: - Power
+
+// iOS does not let apps connect to the root of the power domains. The kernel waits for the answers of all who listen
+// for sleep, and answering takes that connection, so programs are registered but hear nothing.
+EXPORT io_connect_t IORegisterForSystemPower(void *context, IONotificationPortRef *port,
+                                             IOServiceInterestCallback callback, io_object_t *notifier) {
+    io_connect_t connection = HOST(IORegisterForSystemPower)(context, port, callback, notifier);
+    if (connection != IO_OBJECT_NULL) {
+        return connection;
+    }
+    *port = IONotificationPortCreate(MACH_PORT_NULL);
+    if (*port == nullptr) {
+        return IO_OBJECT_NULL;
+    }
+    pthread_mutex_lock(&registry_lock);
+    *notifier = add_reference(create_object(OBJECT_POWER));
+    connection = add_reference(create_object(OBJECT_POWER));
+    pthread_mutex_unlock(&registry_lock);
+    return connection;
 }
 
 // MARK: - Objects

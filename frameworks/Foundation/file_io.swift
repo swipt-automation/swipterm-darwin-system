@@ -21,8 +21,8 @@ extension StringProtocol {
 }
 
 extension String {
-    public init(contentsOfFile path: __shared String, encoding enc: String.Encoding) throws {
-        var bytes = try NSData(contentsOfFile: path, options: []) as Data
+    fileprivate init(contents: Data, encoding enc: String.Encoding) throws {
+        var bytes = contents
         // The macOS Swift overlay rejects non-ASCII bytes, skips the UTF-8
         // signature and decodes only complete UTF-16/32 code units.
         switch enc {
@@ -43,18 +43,61 @@ extension String {
         self = string
     }
 
-    public init(contentsOfFile path: __shared String, usedEncoding enc: inout String.Encoding) throws {
+    fileprivate init(
+        detecting enc: inout String.Encoding, _ read: (UnsafeMutablePointer<UInt>) throws -> NSString
+    ) throws {
         var value: UInt = 0
         do {
-            self = try NSString(contentsOfFile: path, usedEncoding: &value) as String
+            self = try read(&value) as String
         } catch CocoaError.fileReadUnknownStringEncoding {
             throw CocoaError(.fileReadCorruptFile)
         }
         enc = String.Encoding(rawValue: value)
     }
 
+    public init(contentsOfFile path: __shared String, encoding enc: String.Encoding) throws {
+        try self.init(contents: NSData(contentsOfFile: path, options: []) as Data, encoding: enc)
+    }
+
+    public init(contentsOf url: __shared URL, encoding enc: String.Encoding) throws {
+        try self.init(contents: Data(contentsOf: url, options: []), encoding: enc)
+    }
+
+    public init(contentsOfFile path: __shared String, usedEncoding enc: inout String.Encoding) throws {
+        let path = path
+        try self.init(detecting: &enc) { try NSString(contentsOfFile: path, usedEncoding: $0) }
+    }
+
+    public init(contentsOf url: __shared URL, usedEncoding enc: inout String.Encoding) throws {
+        let url = url
+        try self.init(detecting: &enc) { try NSString(contentsOf: url, usedEncoding: $0) }
+    }
+
     public init(contentsOfFile path: __shared String) throws {
         self = try NSString(contentsOfFile: path, usedEncoding: nil) as String
+    }
+
+    public init(contentsOf url: __shared URL) throws {
+        self = try NSString(contentsOf: url, usedEncoding: nil) as String
+    }
+}
+
+extension Data {
+    @_silgen_name("$s10Foundation4DataV10contentsOf7optionsAcA3URLVh_So20NSDataReadingOptionsVtKcfC")
+    public init(contentsOf url: __shared URL, options: Data.ReadingOptions) throws {
+        self = try NSData(contentsOf: url, options: options) as Data
+    }
+
+    @_silgen_name("$s10Foundation4DataV5write2to7optionsyAA3URLV_So20NSDataWritingOptionsVtKF")
+    public func write(to url: URL, options: Data.WritingOptions) throws {
+        try (self as NSData).write(to: url, options: options)
+    }
+}
+
+extension String {
+    public func data(using encoding: String.Encoding, allowLossyConversion: Bool = false) -> Data? {
+        if encoding == .utf8 { return Data(utf8) }
+        return (self as NSString).data(using: encoding.rawValue, allowLossyConversion: allowLossyConversion)
     }
 }
 
@@ -83,7 +126,7 @@ extension URL {
 extension AttributedString {
     @_silgen_name("$s10Foundation16AttributedStringV10contentsOf7options7baseURLAcA0H0V_AC22MarkdownParsingOptionsVAHSgtKcfC")
     public init(contentsOf url: URL, options: MarkdownParsingOptions, baseURL: URL?) throws {
-        try self.init(markdown: Data(contentsOf: url), options: options, baseURL: baseURL)
+        try self.init(markdown: Data(contentsOf: url, options: []), options: options, baseURL: baseURL)
     }
 
     @_silgen_name("$s10Foundation16AttributedStringV10contentsOf9including7options7baseURLAcA0I0V_s7KeyPathCyAA15AttributeScopesOxmGAC22MarkdownParsingOptionsVAISgtKcAA0L5ScopeRzlufC")
@@ -91,13 +134,13 @@ extension AttributedString {
         contentsOf url: URL, including scope: KeyPath<AttributeScopes, S.Type>,
         options: MarkdownParsingOptions, baseURL: URL?
     ) throws {
-        try self.init(markdown: Data(contentsOf: url), including: scope, options: options, baseURL: baseURL)
+        try self.init(markdown: Data(contentsOf: url, options: []), including: scope, options: options, baseURL: baseURL)
     }
 
     @_silgen_name("$s10Foundation16AttributedStringV10contentsOf9including7options7baseURLAcA0I0V_xmAC22MarkdownParsingOptionsVAISgtKcAA14AttributeScopeRzlufC")
     public init<S: AttributeScope>(
         contentsOf url: URL, including scope: S.Type, options: MarkdownParsingOptions, baseURL: URL?
     ) throws {
-        try self.init(markdown: Data(contentsOf: url), including: scope, options: options, baseURL: baseURL)
+        try self.init(markdown: Data(contentsOf: url, options: []), including: scope, options: options, baseURL: baseURL)
     }
 }

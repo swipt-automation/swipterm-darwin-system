@@ -1,13 +1,11 @@
 #import "store.h"
 
 #include <Security/AuthSession.h>
-#include <dlfcn.h>
 #include <fcntl.h>
 
 SEC OSStatus SessionGetInfo(SecuritySessionId requested, SecuritySessionId *identifier,
                             SessionAttributeBits *attributes) {
-    void *host = dlopen("@host/System/Library/Frameworks/Security.framework/Versions/A/Security", RTLD_LAZY);
-    typeof(&SessionGetInfo) native = host ? dlsym(host, "SessionGetInfo") : NULL;
+    typeof(&SessionGetInfo) native = Host(SessionGetInfo);
     if (native) {
         return native(requested, identifier, attributes);
     }

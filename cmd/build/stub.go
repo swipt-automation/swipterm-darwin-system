@@ -9,12 +9,14 @@ import (
 	"slices"
 	"strings"
 
+	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/swipt-automation/swipterm-darwin-system/internal/tool"
 )
 
 var (
 	stubInstallName = regexp.MustCompile(`(?m)^install-name:\s*'([^']*)'`)
 	stubVersion     = regexp.MustCompile(`(?m)^(current|compatibility)-version:\s*([0-9.]+)`)
+	libraryVersion  = regexp.MustCompile(`(?s)cmd: LC_ID_DYLIB\n.*?cur-vers: ([0-9.]+)\n\s*compat-vers: ([0-9.]+)`)
 )
 
 func stubPath(sdk string, installName string) string {
@@ -24,6 +26,18 @@ func stubPath(sdk string, installName string) string {
 // libraryVersions returns the linker arguments for the versions that guests link a library against.
 func (b *builder) libraryVersions(installName string) ([]string, error) {
 	content, err := os.ReadFile(stubPath(b.sdk, installName))
+	if os.IsNotExist(err) {
+		// The SDK has no stub of the libraries that Apple keeps for itself.
+		output, err := tool.Output(exec.Command("xcrun", "dyld_info", "-load_commands", installName))
+		if err != nil {
+			return nil, err
+		}
+		version := libraryVersion.FindStringSubmatch(output)
+		if version == nil {
+			return nil, E.New("missing versions of ", installName)
+		}
+		return []string{"-current_version", version[1], "-compatibility_version", version[2]}, nil
+	}
 	if err != nil {
 		return nil, err
 	}

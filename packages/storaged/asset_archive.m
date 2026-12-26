@@ -4,9 +4,54 @@
 #import <AppleArchive/AppleEncryptedArchive.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <Security/Security.h>
+#include <crt_externs.h>
 #include <fcntl.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 extern CFArrayRef SecTrustGetAppleAnchors(void);
+
+typedef struct CCDigestCtx *CCDigestRef;
+extern CCDigestRef CCDigestCreate(uint32_t algorithm);
+extern int CCDigestUpdate(CCDigestRef digest, const void *data, size_t length);
+extern int CCDigestFinal(CCDigestRef digest, uint8_t *output);
+extern size_t CCDigestGetOutputSizeFromRef(CCDigestRef digest);
+extern void CCDigestDestroy(CCDigestRef digest);
+
+NSData *file_digest(NSString *path, digest_algorithm algorithm, NSError **error) {
+    int fd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return failure(error, errno);
+    }
+    CCDigestRef digest = CCDigestCreate(algorithm);
+    NSMutableData *buffer = [NSMutableData dataWithLength:1 << 20];
+    ssize_t count;
+    while ((count = read(fd, buffer.mutableBytes, buffer.length)) > 0) {
+        CCDigestUpdate(digest, buffer.bytes, count);
+    }
+    int code = count < 0 ? errno : 0;
+    close(fd);
+    NSMutableData *result = [NSMutableData dataWithLength:CCDigestGetOutputSizeFromRef(digest)];
+    CCDigestFinal(digest, result.mutableBytes);
+    CCDigestDestroy(digest);
+    return code ? failure(error, code) : result;
+}
+
+NSData *data_digest(NSData *data) {
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+    return [NSData dataWithBytes:digest length:sizeof(digest)];
+}
+
+NSString *hex_string(NSData *data) {
+    NSMutableString *text = [NSMutableString string];
+    const uint8_t *bytes = data.bytes;
+    for (size_t i = 0; i < data.length; ++i) {
+        [text appendFormat:@"%02x", bytes[i]];
+    }
+    return text;
+}
 
 static NSData *base64(NSString *value) {
     if (![value isKindOfClass:NSString.class]) {
@@ -17,12 +62,6 @@ static NSData *base64(NSString *value) {
                                                                                          withString:@"/"];
     value = [value stringByPaddingToLength:(value.length + 3) & ~3ul withString:@"=" startingAtIndex:0];
     return [[NSData alloc] initWithBase64EncodedString:value options:0];
-}
-
-static NSData *sha256(NSData *data) {
-    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
-    return [NSData dataWithBytes:digest length:sizeof(digest)];
 }
 
 static bool verify_catalog(NSArray<NSString *> *parts, NSArray *chain) {
@@ -56,7 +95,7 @@ static bool verify_catalog(NSArray<NSString *> *parts, NSArray *chain) {
     }
     NSData *root = CFBridgingRelease(SecCertificateCopyData((__bridge SecCertificateRef)path.lastObject));
     // Apple Root CA - G3 and the production Pallas signing identity.
-    if (![sha256(root) isEqual:base64(@"YzQ6v7iaagPrtX6bP1+nvnxPXHVvMBezqMSIw2U+kXk=")]) {
+    if (![data_digest(root) isEqual:base64(@"YzQ6v7iaagPrtX6bP1+nvnxPXHVvMBezqMSIw2U+kXk=")]) {
         return false;
     }
     SecCertificateRef signer = (__bridge SecCertificateRef)path.firstObject;
@@ -80,7 +119,7 @@ static bool verify_catalog(NSArray<NSString *> *parts, NSArray *chain) {
     return valid;
 }
 
-NSDictionary *asset_catalog(NSData *data, NSString *type) {
+NSDictionary *asset_catalog(NSData *data, NSString *type, NSString *server) {
     NSString *token = [[NSString alloc] initWithData:data encoding:NSASCIIStringEncoding];
     NSArray *parts = [token componentsSeparatedByString:@"."];
     if (parts.count != 3) {
@@ -98,13 +137,15 @@ NSDictionary *asset_catalog(NSData *data, NSString *type) {
                                                                         error:NULL]
                                     : nil;
     if (![catalog[@"Assets"] isKindOfClass:NSArray.class]) {
+        NSLog(@"no catalog of %@: %@", type, catalog);
         return nil;
     }
+    NSArray *binary = [catalog[@"Transformations"] allKeysForObject:@"data"];
     for (NSMutableDictionary *asset in catalog[@"Assets"]) {
         if (![asset[@"AssetType"] isEqual:type]) {
             return nil;
         }
-        for (NSString *field in @[ @"_Measurement", @"_Measurement-SHA256" ]) {
+        for (NSString *field in binary) {
             if (asset[field]) {
                 asset[field] = base64(asset[field]);
             }
@@ -123,57 +164,74 @@ NSDictionary *asset_catalog(NSData *data, NSString *type) {
         @"postedDate" : posted,
         @"catalogInfo" : @{@"isLiveServer" : @YES},
         @"lastTimeChecked" : [NSDate date],
-        @"DownloadedFromLive" : @"https://gdmf.apple.com/v2/assets"
+        @"DownloadedFromLive" : server
     };
 }
 
-// MAGetAssetIdFromDict uses legacy SHA-1 identifiers for directory names, independent of download verification.
+// The names of asset directories are the SHA-1 digests of MAGetAssetIdFromDict.
+static NSData *name_digest(NSData *data) {
+    unsigned char digest[CC_SHA1_DIGEST_LENGTH];
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    CC_SHA1(data.bytes, (CC_LONG)data.length, digest);
+#pragma clang diagnostic pop
+    return [NSData dataWithBytes:digest length:sizeof(digest)];
+}
 
-static void name_hash(NSString *string, unsigned char *hash) {
-    CC_SHA1(string.UTF8String, (CC_LONG)string.length + 1, hash);
+static NSData *combine(NSData *left, NSData *right) {
+    NSMutableData *result = [left mutableCopy];
+    uint8_t *bytes = result.mutableBytes;
+    for (size_t i = 0; i < right.length; ++i) {
+        bytes[i] ^= ((const uint8_t *)right.bytes)[i];
+    }
+    return result;
+}
+
+static NSData *value_digest(id value) {
+    if ([value isKindOfClass:NSString.class]) {
+        return name_digest([NSData dataWithBytes:[value UTF8String]
+                                          length:[value lengthOfBytesUsingEncoding:NSUTF8StringEncoding] + 1]);
+    }
+    if ([value isKindOfClass:NSData.class]) {
+        return name_digest(value);
+    }
+    if ([value isKindOfClass:NSArray.class]) {
+        NSData *result = value_digest(@"array");
+        for (id item in value) {
+            result = combine(result, value_digest(item));
+        }
+        return result;
+    }
+    if ([value isKindOfClass:NSDictionary.class]) {
+        NSData *result = value_digest(@"dictionary");
+        for (NSString *key in value) {
+            NSMutableData *pair = [value_digest(key) mutableCopy];
+            [pair appendData:value_digest([value objectForKey:key])];
+            result = combine(result, name_digest(pair));
+        }
+        return result;
+    }
+    if (value == (__bridge id)kCFBooleanTrue || value == (__bridge id)kCFBooleanFalse) {
+        bool flag = [value boolValue];
+        return name_digest([NSData dataWithBytes:&flag length:sizeof(flag)]);
+    }
+    if ([value isKindOfClass:NSNumber.class]) {
+        int64_t number = [value longLongValue];
+        return name_digest([NSData dataWithBytes:&number length:number >= -1 && number <= 12 ? 4 : 8]);
+    }
+    return value_digest(@"NULL");
 }
 
 NSString *asset_identifier(NSDictionary *attributes) {
-    unsigned char result[CC_SHA1_DIGEST_LENGTH], pair[CC_SHA1_DIGEST_LENGTH * 2], value[CC_SHA1_DIGEST_LENGTH];
-    name_hash(attributes[@"AssetType"], result);
-    name_hash(@"dictionary", value);
-    for (size_t i = 0; i < sizeof(result); ++i) {
-        result[i] ^= value[i];
-    }
+    NSMutableDictionary *hashed = [NSMutableDictionary dictionary];
     for (NSString *key in attributes) {
-        if ([key hasPrefix:@"_"] && ![key isEqual:@"_ContentVersion"] && ![key isEqual:@"_CompatibilityVersion"] &&
-            ![key isEqual:@"_MasteredVersion"]) {
-            continue;
-        }
-        name_hash(key, pair);
-        id field = attributes[key];
-        unsigned char *second = pair + sizeof(result);
-        if ([field isKindOfClass:NSString.class]) {
-            name_hash(field, second);
-        } else if (CFGetTypeID((__bridge CFTypeRef)field) == CFBooleanGetTypeID()) {
-            bool flag = [field boolValue];
-            CC_SHA1(&flag, sizeof(flag), second);
-        } else if ([field isKindOfClass:NSNumber.class]) {
-            int64_t number = [field longLongValue];
-            CC_SHA1(&number, sizeof(number), second);
-        } else {
-            return nil;
-        }
-        CC_SHA1(pair, sizeof(pair), value);
-        for (size_t i = 0; i < sizeof(result); ++i) {
-            result[i] ^= value[i];
+        if (![key hasPrefix:@"_"] || [key isEqual:@"_ContentVersion"] || [key isEqual:@"_CompatibilityVersion"] ||
+            [key isEqual:@"_MasteredVersion"]) {
+            hashed[key] = attributes[key];
         }
     }
-    char text[2 * sizeof(result) + 1];
-    for (size_t i = 0; i < sizeof(result); ++i) {
-        snprintf(text + 2 * i, 3, "%02x", result[i]);
-    }
-    return @(text);
+    return hex_string(combine(value_digest(attributes[@"AssetType"]), value_digest(hashed)));
 }
-
-#pragma clang diagnostic pop
 
 // aa patch feeds the composite archive to the asset extractor, including the destination fixup records.
 extern void *AAAssetExtractorCreate(const char *path, uint64_t *offset, uint64_t flags);
@@ -204,20 +262,37 @@ static bool extract_stream(AAByteStream stream, const char *path) {
     return AAAssetExtractorDestroy(extractor, &offset) == 0 && count == 0;
 }
 
-asset_status asset_extract(NSDictionary *record, NSString *archive, NSString *destination) {
-    NSData *expected = record[@"_Measurement-SHA256"];
-    if (expected.length != CC_SHA256_DIGEST_LENGTH || ![record[@"AssetFormat"] isEqual:@"AppleArchive"]) {
-        return ASSET_BAD_FORMAT;
+static asset_status unzip(NSString *archive, NSString *destination) {
+    char *argv[] = {"/usr/bin/ditto",
+                    "-x",
+                    "-k",
+                    (char *)archive.fileSystemRepresentation,
+                    (char *)destination.fileSystemRepresentation,
+                    NULL};
+    pid_t child;
+    int status;
+    if (posix_spawn(&child, argv[0], NULL, NULL, argv, *_NSGetEnviron())) {
+        return ASSET_IO_ERROR;
     }
-    NSData *bytes = [NSData dataWithContentsOfFile:archive options:NSDataReadingMappedAlways error:NULL];
-    if (!bytes || bytes.length != [record[@"_DownloadSize"] unsignedLongLongValue] || bytes.length > UINT32_MAX ||
-        ![sha256(bytes) isEqual:expected]) {
+    while (waitpid(child, &status, 0) < 0) {
+        if (errno != EINTR) {
+            return ASSET_IO_ERROR;
+        }
+    }
+    return status ? ASSET_EXTRACT_FAILED : ASSET_OK;
+}
+
+asset_status asset_extract(NSDictionary *record, NSString *archive, NSString *destination, NSError **error) {
+    NSData *expected = record[@"_Measurement-SHA256"];
+    NSData *actual = file_digest(archive, expected ? DIGEST_SHA256 : DIGEST_SHA1, error);
+    if (!actual) {
+        return ASSET_IO_ERROR;
+    }
+    if (![actual isEqual:expected ?: record[@"_Measurement"]]) {
         return ASSET_CORRUPT;
     }
-    NSData *key = base64(record[@"ArchiveDecryptionKey"]);
-    NSData *identifier = base64(record[@"ArchiveID"]);
-    if (!key.length || !identifier.length) {
-        return ASSET_NO_KEY;
+    if (![record[@"AssetFormat"] isKindOfClass:NSString.class] || ![record[@"AssetFormat"] hasPrefix:@"Apple"]) {
+        return unzip(archive, destination);
     }
     // AppleArchive belongs to the host and takes only host paths.
     char host[PATH_MAX];
@@ -228,18 +303,26 @@ asset_status asset_extract(NSDictionary *record, NSString *archive, NSString *de
     if (!file) {
         return ASSET_IO_ERROR;
     }
-    AEAContext context = AEAContextCreateWithEncryptedStream(file);
-    AAByteStream stream = context && !AEAContextSetSymmetricKey(context, key.bytes, key.length)
-                              ? AEADecryptionInputStreamOpen(file, context, 0, 2)
-                              : NULL;
-    asset_status status = ASSET_BAD_ARCHIVE;
-    uint8_t identity[64];
-    size_t length;
-    if (stream && !AEAContextGetArchiveIdentifier(context, sizeof(identity), identity, &length) &&
-        [identifier isEqual:[NSData dataWithBytes:identity length:length]]) {
-        status = extract_stream(stream, host) ? ASSET_OK : ASSET_EXTRACT_FAILED;
+    NSData *key = base64(record[@"ArchiveDecryptionKey"]);
+    NSData *identifier = base64(record[@"ArchiveID"]);
+    AEAContext context = key ? AEAContextCreateWithEncryptedStream(file) : NULL;
+    AAByteStream stream = file;
+    asset_status status = ASSET_OK;
+    if (key) {
+        uint8_t identity[64];
+        size_t length;
+        stream = context && !AEAContextSetSymmetricKey(context, key.bytes, key.length)
+                     ? AEADecryptionInputStreamOpen(file, context, 0, 2)
+                     : NULL;
+        if (!stream || AEAContextGetArchiveIdentifier(context, sizeof(identity), identity, &length) ||
+            ![identifier isEqual:[NSData dataWithBytes:identity length:length]]) {
+            status = ASSET_BAD_ARCHIVE;
+        }
     }
-    if (stream && AAByteStreamClose(stream) && !status) {
+    if (!status && !extract_stream(stream, host)) {
+        status = ASSET_EXTRACT_FAILED;
+    }
+    if (stream && stream != file && AAByteStreamClose(stream) && !status) {
         status = ASSET_BAD_ARCHIVE;
     }
     if (context) {

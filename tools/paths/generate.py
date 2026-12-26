@@ -16,7 +16,8 @@ CLUSTER = re.compile(r"^(?:NSMutable|__NSPlaceholder)(Array|Dictionary|Data|Stri
 # File keys (e.g. dataForFile:) are names inside the document.
 DOCUMENT = re.compile(r"^(?:addFile(?:Named)?|addDirNamed|addLink|initUnixFile|initFromDocument|getDocument|"
                       r"saveToDocument|internalSaveTo|(?:internalW|w)ritePath|hardLinkPath|temp|backup|path|validatePath)$")
-SPECIAL = {"isExecutableFileAtPath:", "changeCurrentDirectoryPath:"}
+SPECIAL = {"isReadableFileAtPath:", "isWritableFileAtPath:", "isExecutableFileAtPath:", "isDeletableFileAtPath:",
+           "changeCurrentDirectoryPath:"}
 
 
 def route(receiver, selector, encoding):

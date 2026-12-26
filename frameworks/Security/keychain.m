@@ -9,6 +9,7 @@
 static _Atomic SecPreferencesDomain currentDomain;
 static _Atomic bool interactive = true;
 static NSMutableDictionary *callbacks;
+static NSString *const systemKeychain = @"/Library/Keychains/System.keychain";
 
 SEC CFTypeID SecKeychainGetTypeID(void) {
     return CFStringGetTypeID();
@@ -115,13 +116,35 @@ static NSString *sessionPath(NSData *salt) {
     return [directory stringByAppendingPathComponent:digestString(salt)];
 }
 
+static NSDictionary *publicItems(NSDictionary *items) {
+    NSMutableDictionary *result = [NSMutableDictionary dictionary];
+    for (NSString *identifier in items) {
+        NSMutableDictionary *record = [items[identifier] mutableCopy];
+        if ([record[@"class"] unsignedIntValue] != kSecCertificateItemClass) {
+            [record removeObjectForKey:@"data"];
+        }
+        result[identifier] = record;
+    }
+    return result;
+}
+
 static OSStatus saveDatabase(NSString *path, NSDictionary *db, NSData *key, NSData *salt) {
     NSData *nonce = randomBytes(12);
     NSData *payload = cryptDatabase(true, key, nonce, encodeStore(db), salt);
     if (!payload) {
         return errSecInternalComponent;
     }
-    return storeWrite(path, encodeStore(@{@"version" : @1, @"salt" : salt, @"nonce" : nonce, @"payload" : payload}));
+    OSStatus status = storeWrite(path, encodeStore(@{
+                                     @"version" : @1,
+                                     @"salt" : salt,
+                                     @"nonce" : nonce,
+                                     @"payload" : payload,
+                                     @"items" : publicItems(db[@"items"])
+                                 }));
+    if (!status && [path isEqual:systemKeychain] && chmod(path.fileSystemRepresentation, 0644)) {
+        return errSecIO;
+    }
+    return status;
 }
 
 static OSStatus cacheKey(NSData *key, NSData *salt, NSDictionary *db) {
@@ -152,18 +175,28 @@ static OSStatus createDatabase(NSString *path, NSData *password, id access) {
     return status;
 }
 
-static OSStatus transaction(NSString *path, NSData *password, bool write, NSData *replacement,
-                            OSStatus (^body)(NSMutableDictionary *db)) {
+static OSStatus keychainLocked(NSString *path, OSStatus (^body)(NSDictionary *header)) {
+    if (!path) {
+        return errSecNoDefaultKeychain;
+    }
+    if (access(path.fileSystemRepresentation, F_OK)) {
+        return errSecNoSuchKeychain;
+    }
     return storeLocked(path, ^OSStatus {
         NSDictionary *header = decodeStore(storeRead(path));
-        if (!header) {
-            return errSecNoSuchKeychain;
-        }
         NSData *salt = header[@"salt"];
         if (![salt isKindOfClass:NSData.class] || salt.length != 16 || ![header[@"nonce"] isKindOfClass:NSData.class] ||
             ![header[@"payload"] isKindOfClass:NSData.class]) {
             return errSecInvalidKeychain;
         }
+        return body(header);
+    });
+}
+
+static OSStatus transaction(NSString *path, NSData *password, bool write, NSData *replacement,
+                            OSStatus (^body)(NSMutableDictionary *db)) {
+    return keychainLocked(path, ^OSStatus(NSDictionary *header) {
+        NSData *salt = header[@"salt"];
         NSString *session = sessionPath(salt);
         NSDictionary *state = decodeStore(storeRead(session));
         NSData *key;
@@ -208,10 +241,20 @@ static OSStatus transaction(NSString *path, NSData *password, bool write, NSData
 }
 
 OSStatus keychainRead(NSString *path, bool write, OSStatus (^body)(NSMutableDictionary *db)) {
-    if (!path) {
-        return errSecNoDefaultKeychain;
-    }
     return transaction(path, nil, write, nil, body);
+}
+
+OSStatus keychainBrowse(NSString *path, OSStatus (^body)(NSDictionary *items)) {
+    __block bool unlocked = false;
+    OSStatus status = keychainRead(path, false, ^OSStatus(NSMutableDictionary *db) {
+        unlocked = true;
+        return body(db[@"items"]);
+    });
+    if (unlocked) {
+        return status;
+    }
+    NSDictionary *items = decodeStore(storeRead(path))[@"items"];
+    return items ? body(items) : status;
 }
 
 static NSString *preferencesPath(SecPreferencesDomain domain) {
@@ -219,60 +262,85 @@ static NSString *preferencesPath(SecPreferencesDomain domain) {
         stringByAppendingFormat:@"/preferences-%u.plist", (unsigned)domain];
 }
 
+static NSString *loginKeychain(SecPreferencesDomain domain) {
+    return domain == kSecPreferencesDomainUser
+               ? [storeDirectory(false) stringByAppendingPathComponent:@"login.keychain-db"]
+               : systemKeychain;
+}
+
 static NSDictionary *preferences(SecPreferencesDomain domain) {
-    NSString *path = preferencesPath(domain);
-    NSDictionary *saved = decodeStore(storeRead(path));
-    if (saved || !path) {
+    NSDictionary *saved = decodeStore(storeRead(preferencesPath(domain)));
+    if (saved) {
         return saved;
     }
-    bool user = domain == kSecPreferencesDomainUser;
-    if (!user && domain != kSecPreferencesDomainSystem) {
-        return @{};
-    }
-    NSString *login = [path.stringByDeletingLastPathComponent
-        stringByAppendingPathComponent:user ? @"login.keychain-db" : @"System.keychain"];
-    if (access(login.fileSystemRepresentation, F_OK) && (user || !geteuid())) {
-        OSStatus status = storeLocked(login, ^OSStatus {
-            if (!access(login.fileSystemRepresentation, F_OK)) {
-                return 0;
-            }
-            return createDatabase(login, NSData.data, nil);
+    NSString *login = loginKeychain(domain);
+    if (access(login.fileSystemRepresentation, F_OK) && (domain == kSecPreferencesDomainUser || !geteuid())) {
+        storeLocked(login, ^OSStatus {
+            return access(login.fileSystemRepresentation, F_OK) ? createDatabase(login, NSData.data, nil) : 0;
         });
-        if (status) {
-            return nil;
-        }
     }
-    return @{@"default" : login, @"login" : login, @"search" : @[ login ]};
+    return @{};
+}
+
+static NSString *defaultKeychain(SecPreferencesDomain domain) {
+    NSString *saved = preferences(domain)[@"default"];
+    if (saved) {
+        return saved;
+    }
+    NSString *login = loginKeychain(domain);
+    return domain != kSecPreferencesDomainUser || !access(login.fileSystemRepresentation, F_OK) ? login : nil;
+}
+
+static NSArray *savedKeychains(SecPreferencesDomain domain) {
+    if (domain == kSecPreferencesDomainDynamic) {
+        return @[];
+    }
+    NSArray *saved = preferences(domain)[@"search"];
+    if (saved.count) {
+        return saved;
+    }
+    NSString *path = defaultKeychain(domain);
+    return path ? @[ path ] : @[];
 }
 
 static OSStatus updatePreferences(SecPreferencesDomain domain, void (^edit)(NSMutableDictionary *)) {
-    if (domain > kSecPreferencesDomainDynamic) {
-        return errSecParam;
+    if (domain >= kSecPreferencesDomainDynamic) {
+        return errSecInvalidPrefsDomain;
     }
-    if ((domain == kSecPreferencesDomainSystem || domain == kSecPreferencesDomainCommon) && geteuid()) {
+    if (domain != kSecPreferencesDomainUser && geteuid()) {
         return errSecAuthFailed;
     }
     NSString *path = preferencesPath(domain);
     return storeLocked(path, ^OSStatus {
         NSMutableDictionary *prefs = [preferences(domain) mutableCopy];
-        if (!prefs) {
-            return errSecIO;
-        }
         edit(prefs);
         return storeWrite(path, encodeStore(prefs));
     });
 }
 
+static OSStatus saveKeychains(SecPreferencesDomain domain, NSArray *list) {
+    __block bool changed = false;
+    OSStatus status = updatePreferences(domain, ^(NSMutableDictionary *prefs) {
+        changed = ![savedKeychains(domain) isEqual:list];
+        prefs[@"search"] = list.count ? list : nil;
+    });
+    if (!status && changed) {
+        keychainEvent(kSecKeychainListChangedEvent, defaultKeychain(domain), nil);
+    }
+    return status;
+}
+
 NSString *keychainPath(SecKeychainRef ref) {
     if (!ref) {
-        return preferences(currentDomain)[@"default"];
+        return defaultKeychain(currentDomain);
     }
     return [Obj(ref) isKindOfClass:NSString.class] ? Obj(ref) : nil;
 }
 
 NSArray *keychains(CFTypeRef refs) {
     if (!refs) {
-        return preferences(currentDomain)[@"search"] ?: @[];
+        NSArray *common = savedKeychains(kSecPreferencesDomainCommon);
+        return [savedKeychains(currentDomain) arrayByAddingObjectsFromArray:common];
     }
     if (CFGetTypeID(refs) == CFArrayGetTypeID()) {
         return Obj(refs);
@@ -280,31 +348,29 @@ NSArray *keychains(CFTypeRef refs) {
     return @[ Obj(refs) ];
 }
 
-static NSString *resolveName(const char *name) {
+// Keychains in a home directory carry the suffix "-db" since macOS 10.12, while callers keep using the name without it.
+static NSString *resolveName(const char *name, bool create) {
     if (!name || !*name) {
         return nil;
     }
     NSString *path = @(name);
-    if (path.isAbsolutePath) {
+    if (!path.isAbsolutePath) {
+        path = [storeDirectory(currentDomain != kSecPreferencesDomainUser) stringByAppendingPathComponent:path];
+    }
+    if (![path containsString:@"/Library/Keychains"] || [path hasPrefix:@"/Library/Keychains"] ||
+        [path hasPrefix:@"/System/Library/Keychains"] || [path hasSuffix:@"-db"]) {
         return path;
     }
-    if (![path containsString:@"/"]) {
-        return [storeDirectory(false) stringByAppendingPathComponent:path];
-    }
-    char cwd[PATH_MAX];
-    return getcwd(cwd, sizeof(cwd)) ? [@(cwd) stringByAppendingPathComponent:path] : nil;
+    NSString *database = [path stringByAppendingString:@"-db"];
+    bool original =
+        !create && access(database.fileSystemRepresentation, F_OK) && !access(path.fileSystemRepresentation, F_OK);
+    return original ? path : database;
 }
 
 SEC OSStatus SecKeychainOpen(const char *name, SecKeychainRef *result) {
-    NSString *path = resolveName(name);
+    NSString *path = resolveName(name, false);
     if (!path) {
         return errSecParam;
-    }
-    if (access(path.fileSystemRepresentation, F_OK) && [path hasSuffix:@".keychain"]) {
-        path = [path stringByAppendingString:@"-db"];
-    }
-    if (access(path.fileSystemRepresentation, F_OK)) {
-        return errSecNoSuchKeychain;
     }
     *result = CopyRef(SecKeychainRef, path);
     return 0;
@@ -312,8 +378,8 @@ SEC OSStatus SecKeychainOpen(const char *name, SecKeychainRef *result) {
 
 SEC OSStatus SecKeychainCreate(const char *name, UInt32 length, const void *bytes, Boolean prompt,
                                SecAccessRef accessRef, SecKeychainRef *result) {
-    NSString *path = resolveName(name);
-    if (!path || (!bytes && length)) {
+    NSString *path = resolveName(name, true);
+    if (!path || (!bytes && !prompt)) {
         return errSecParam;
     }
     NSData *password = prompt ? readPassword("New keychain password: ") : [NSData dataWithBytes:bytes length:length];
@@ -330,65 +396,63 @@ SEC OSStatus SecKeychainCreate(const char *name, UInt32 length, const void *byte
     if (status) {
         return status;
     }
-    *result = CopyRef(SecKeychainRef, path);
-    return updatePreferences(currentDomain, ^(NSMutableDictionary *prefs) {
-        NSMutableArray *list = [prefs[@"search"] mutableCopy] ?: [NSMutableArray array];
-        if (![list containsObject:path]) {
-            [list insertObject:path atIndex:0];
+    if ([path containsString:@"/login.keychain"] || [path isEqual:systemKeychain]) {
+        if (![keychains(NULL) containsObject:path]) {
+            status = saveKeychains(currentDomain, [savedKeychains(currentDomain) arrayByAddingObject:path]);
         }
-        prefs[@"search"] = list;
-        if (!prefs[@"default"]) {
-            prefs[@"default"] = path;
-        }
-    });
+    }
+    if (!status) {
+        *result = CopyRef(SecKeychainRef, path);
+    }
+    return status;
 }
 
 SEC OSStatus SecKeychainDelete(SecKeychainRef ref) {
     if (!ref) {
         return errSecInvalidKeychain;
     }
-    for (NSString *path in keychains(ref)) {
+    NSArray *paths = keychains(ref);
+    for (id path in paths) {
         if (![path isKindOfClass:NSString.class]) {
             return errSecInvalidKeychain;
         }
-        OSStatus status = storeLocked(path, ^OSStatus {
-            NSDictionary *header = decodeStore(storeRead(path));
-            if (![header[@"payload"] isKindOfClass:NSData.class] || ![header[@"salt"] isKindOfClass:NSData.class]) {
-                return errSecInvalidKeychain;
-            }
+    }
+    __block bool listChanged = false, defaultChanged = false;
+    OSStatus status = updatePreferences(currentDomain, ^(NSMutableDictionary *prefs) {
+        NSMutableArray *list = [prefs[@"search"] mutableCopy];
+        [list removeObjectsInArray:paths];
+        listChanged = list.count != [prefs[@"search"] count];
+        defaultChanged = [paths containsObject:defaultKeychain(currentDomain) ?: @""];
+        prefs[@"search"] = list.count ? list : nil;
+        if ([paths containsObject:prefs[@"default"] ?: @""]) {
+            prefs[@"default"] = nil;
+        }
+    });
+    if (status) {
+        return status;
+    }
+    for (NSString *path in paths) {
+        OSStatus result = keychainLocked(path, ^OSStatus(NSDictionary *header) {
             if (unlink(path.fileSystemRepresentation)) {
                 return errSecIO;
             }
-            NSString *session = sessionPath(header[@"salt"]);
-            if (session) {
-                unlink(session.fileSystemRepresentation);
-            }
+            unlink(sessionPath(header[@"salt"]).fileSystemRepresentation);
             return 0;
         });
-        if (status) {
-            return status;
-        }
-        status = updatePreferences(currentDomain, ^(NSMutableDictionary *prefs) {
-            NSMutableArray *list = [prefs[@"search"] mutableCopy];
-            [list removeObject:path];
-            prefs[@"search"] = list;
-            if ([prefs[@"default"] isEqual:path]) {
-                prefs[@"default"] = list.firstObject;
-            }
-            if ([prefs[@"login"] isEqual:path]) {
-                [prefs removeObjectForKey:@"login"];
-            }
-        });
-        if (status) {
-            return status;
-        }
+        status = status ?: result;
     }
-    return 0;
+    if (listChanged || defaultChanged) {
+        keychainEvent(kSecKeychainListChangedEvent, defaultKeychain(currentDomain), nil);
+    }
+    if (defaultChanged) {
+        keychainEvent(kSecDefaultChangedEvent, defaultKeychain(currentDomain), nil);
+    }
+    return status;
 }
 
 SEC OSStatus SecKeychainSetPreferenceDomain(SecPreferencesDomain domain) {
-    if (domain > kSecPreferencesDomainDynamic) {
-        return errSecParam;
+    if (domain >= kSecPreferencesDomainDynamic) {
+        return errSecInvalidPrefsDomain;
     }
     currentDomain = domain;
     return 0;
@@ -400,10 +464,10 @@ SEC OSStatus SecKeychainGetPreferenceDomain(SecPreferencesDomain *domain) {
 }
 
 SEC OSStatus SecKeychainCopyDomainDefault(SecPreferencesDomain domain, SecKeychainRef *ref) {
-    if (domain > kSecPreferencesDomainDynamic) {
-        return errSecParam;
+    if (domain >= kSecPreferencesDomainDynamic) {
+        return errSecInvalidPrefsDomain;
     }
-    NSString *path = preferences(domain)[@"default"];
+    NSString *path = defaultKeychain(domain);
     if (!path) {
         return errSecNoDefaultKeychain;
     }
@@ -412,7 +476,7 @@ SEC OSStatus SecKeychainCopyDomainDefault(SecPreferencesDomain domain, SecKeycha
 }
 
 SEC OSStatus SecKeychainCopyLogin(SecKeychainRef *ref) {
-    NSString *path = preferences(currentDomain)[@"login"];
+    NSString *path = loginKeychain(currentDomain);
     if (!path) {
         return errSecNoSuchKeychain;
     }
@@ -421,21 +485,29 @@ SEC OSStatus SecKeychainCopyLogin(SecKeychainRef *ref) {
 }
 
 SEC OSStatus SecKeychainSetDomainDefault(SecPreferencesDomain domain, SecKeychainRef ref) {
-    if (ref && !keychainPath(ref)) {
-        return errSecInvalidKeychain;
+    NSString *path = keychainPath(ref);
+    if (!path) {
+        return ref ? errSecInvalidKeychain : errSecNoDefaultKeychain;
     }
-    OSStatus status = updatePreferences(domain, ^(NSMutableDictionary *prefs) { prefs[@"default"] = Obj(ref); });
-    if (!status) {
-        keychainEvent(kSecDefaultChangedEvent, Obj(ref), nil);
+    if (access(path.fileSystemRepresentation, R_OK | W_OK)) {
+        return errSecWrPerm;
+    }
+    __block bool changed = false;
+    OSStatus status = updatePreferences(domain, ^(NSMutableDictionary *prefs) {
+        changed = ![defaultKeychain(domain) isEqual:path];
+        prefs[@"default"] = path;
+    });
+    if (!status && changed) {
+        keychainEvent(kSecDefaultChangedEvent, path, nil);
     }
     return status;
 }
 
 SEC OSStatus SecKeychainCopyDomainSearchList(SecPreferencesDomain domain, CFArrayRef *list) {
     if (domain > kSecPreferencesDomainDynamic) {
-        return errSecParam;
+        return errSecInvalidPrefsDomain;
     }
-    *list = CopyRef(CFArrayRef, preferences(domain)[@"search"] ?: @[]);
+    *list = CopyRef(CFArrayRef, savedKeychains(domain));
     return 0;
 }
 
@@ -445,11 +517,7 @@ SEC OSStatus SecKeychainSetDomainSearchList(SecPreferencesDomain domain, CFArray
             return errSecInvalidKeychain;
         }
     }
-    OSStatus status = updatePreferences(domain, ^(NSMutableDictionary *prefs) { prefs[@"search"] = Obj(list); });
-    if (!status) {
-        keychainEvent(kSecKeychainListChangedEvent, keychainPath(NULL), nil);
-    }
-    return status;
+    return saveKeychains(domain, Obj(list));
 }
 
 SEC OSStatus SecKeychainCopyDefault(SecKeychainRef *ref) {
@@ -461,11 +529,14 @@ SEC OSStatus SecKeychainSetDefault(SecKeychainRef ref) {
 }
 
 SEC OSStatus SecKeychainCopySearchList(CFArrayRef *list) {
-    return SecKeychainCopyDomainSearchList(currentDomain, list);
+    *list = CopyRef(CFArrayRef, keychains(NULL));
+    return 0;
 }
 
 SEC OSStatus SecKeychainSetSearchList(CFArrayRef list) {
-    return SecKeychainSetDomainSearchList(currentDomain, list);
+    NSMutableArray *paths = [Obj(list) mutableCopy];
+    [paths removeObjectsInArray:savedKeychains(kSecPreferencesDomainCommon)];
+    return SecKeychainSetDomainSearchList(currentDomain, Ref(CFArrayRef, paths));
 }
 
 SEC OSStatus SecKeychainGetPath(SecKeychainRef ref, UInt32 *length, char *name) {
@@ -511,10 +582,10 @@ SEC OSStatus SecKeychainUnlock(SecKeychainRef ref, UInt32 length, const void *by
 
 SEC OSStatus SecKeychainLock(SecKeychainRef ref) {
     NSString *path = keychainPath(ref);
-    OSStatus status = storeLocked(path, ^OSStatus {
-        NSString *session = sessionPath(decodeStore(storeRead(path))[@"salt"]);
+    OSStatus status = keychainLocked(path, ^OSStatus(NSDictionary *header) {
+        NSString *session = sessionPath(header[@"salt"]);
         if (!session) {
-            return errSecInvalidKeychain;
+            return errSecIO;
         }
         return !unlink(session.fileSystemRepresentation) || errno == ENOENT ? 0 : errSecIO;
     });
@@ -526,10 +597,7 @@ SEC OSStatus SecKeychainLock(SecKeychainRef ref) {
 
 SEC OSStatus SecKeychainLockAll(void) {
     for (NSString *path in keychains(NULL)) {
-        OSStatus status = SecKeychainLock(Ref(SecKeychainRef, path));
-        if (status) {
-            return status;
-        }
+        SecKeychainLock(Ref(SecKeychainRef, path));
     }
     return 0;
 }

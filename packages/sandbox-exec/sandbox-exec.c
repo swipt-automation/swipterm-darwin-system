@@ -21,7 +21,8 @@ static void usage(void) {
           "  -f profile-file     Read profile from file.\n"
           "  -n profile-name     Use pre-defined profile.\n"
           "  -p profile-string   Specify profile on the command line.\n"
-          "  -D key=value        Define a profile parameter.\n",
+          "  -D key=value        Define a profile parameter.\n"
+          "Exactly one of -f, -n, -p must be specified.\n",
           stderr);
 }
 
@@ -90,9 +91,6 @@ int main(int argc, char **argv) {
     }
     if (optind == argc || profiles != 1) {
         usage();
-        if (optind < argc) {
-            fputs("Exactly one of -f, -n, -p must be specified.\n", stderr);
-        }
         return 64;
     }
     if (profile_file != nullptr) {

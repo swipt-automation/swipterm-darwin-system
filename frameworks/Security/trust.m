@@ -1,10 +1,9 @@
 #import "store.h"
-#import "codesign_settings.h"
 #include <sys/stat.h>
-#include <dlfcn.h>
 
 extern OSStatus SecTrustAddToInputCertificates(SecTrustRef, CFTypeRef);
 extern OSStatus SecTrustSetKeychainsAllowed(SecTrustRef, Boolean);
+extern void SecPolicySetOptionsValue(SecPolicyRef, CFStringRef, CFTypeRef);
 extern OSStatus SecCertificateIsSelfSigned(SecCertificateRef, Boolean *);
 extern OSStatus SecTrustedApplicationValidateWithPath(SecTrustedApplicationRef, const char *);
 
@@ -396,21 +395,11 @@ extern CFPropertyListRef CFPropertyListCreateWithDERData(CFAllocatorRef, CFDataR
 extern const CFStringRef kSecTrustResultDetails;
 extern const CFStringRef kSecPolicyCheckUsageConstraints;
 
-static void *trustSymbol(const char *name) {
-    static void *library;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        library = dlopen("@host/System/Library/Frameworks/Security.framework/Versions/A/Security", RTLD_LAZY);
-    });
-    return library ? dlsym(library, name) : NULL;
-}
-
-#define Host(name) ((typeof(&name))trustSymbol(#name))
-
 // Keep the evaluated chain alive for borrowed certificates without changing the caller's trust.
 @interface SwiptermTrustEvaluation : NSObject
 @property(nonatomic, strong) NSData *input;
 @property(nonatomic, strong) NSArray *settings;
+@property(nonatomic) SecTrustOptionFlags options;
 @property(nonatomic, strong) id trust;
 @property(nonatomic, strong) NSArray *chain;
 @property(nonatomic, strong) NSDictionary *report;
@@ -505,8 +494,8 @@ static OSStatus addKeychainCertificates(SecTrustRef trust, CFTypeRef refs) {
         if (![path isKindOfClass:NSString.class]) {
             return errSecInvalidKeychain;
         }
-        OSStatus status = keychainRead(path, false, ^OSStatus(NSMutableDictionary *db) {
-            for (NSDictionary *record in [db[@"items"] allValues]) {
+        OSStatus status = keychainBrowse(path, ^OSStatus(NSDictionary *items) {
+            for (NSDictionary *record in items.allValues) {
                 if ([record[@"class"] unsignedIntValue] != kSecCertificateItemClass) {
                     continue;
                 }
@@ -527,6 +516,30 @@ static OSStatus addKeychainCertificates(SecTrustRef trust, CFTypeRef refs) {
 SEC OSStatus SecTrustSetKeychains(SecTrustRef trust, CFTypeRef refs) {
     OSStatus status = SecTrustSetKeychainsAllowed(trust, !refs);
     return status || !refs ? status : addKeychainCertificates(trust, refs);
+}
+
+static char trustOptionsKey;
+
+SEC OSStatus SecTrustSetOptions(SecTrustRef trust, SecTrustOptionFlags options) {
+    // macOS ignores the other options, and keeps the previous ones when none of these is set.
+    options &= kSecTrustOptionAllowExpired | kSecTrustOptionImplicitAnchors;
+    if (options) {
+        objc_setAssociatedObject(Obj(trust), &trustOptionsKey, @(options), OBJC_ASSOCIATION_RETAIN);
+    }
+    return errSecSuccess;
+}
+
+static OSStatus allowExpired(SecTrustRef trust) {
+    CFArrayRef copy = NULL;
+    OSStatus status = SecTrustCopyPolicies(trust, &copy);
+    if (status) {
+        return status;
+    }
+    NSArray *policies = CFBridgingRelease(copy);
+    for (id policy in policies) {
+        SecPolicySetOptionsValue(Ref(SecPolicyRef, policy), CFSTR("TemporalValidity"), kCFBooleanFalse);
+    }
+    return SecTrustSetPolicies(trust, Ref(CFArrayRef, policies));
 }
 
 static OSStatus evaluateChain(SwiptermTrustEvaluation *evaluation) {
@@ -560,6 +573,9 @@ static OSStatus evaluateChain(SwiptermTrustEvaluation *evaluation) {
         }
     }
     status = SecTrustSetAnchorCertificatesOnly(trust, anchorsOnly);
+    if (!status && evaluation.options & kSecTrustOptionAllowExpired) {
+        status = allowExpired(trust);
+    }
     if (status) {
         return status;
     }
@@ -576,6 +592,30 @@ static OSStatus evaluateChain(SwiptermTrustEvaluation *evaluation) {
     evaluation.chain = CFBridgingRelease(copyChain(trust));
     if (!evaluation.chain.count) {
         return errSecInternalComponent;
+    }
+    Boolean root = false;
+    if (evaluation.options & kSecTrustOptionImplicitAnchors && result != kSecTrustResultProceed &&
+        result != kSecTrustResultUnspecified) {
+        status = SecCertificateIsSelfSigned(Ref(SecCertificateRef, evaluation.chain.lastObject), &root);
+    }
+    if (!status && root) {
+        CFArrayRef custom = NULL;
+        status = SecTrustCopyCustomAnchorCertificates(trust, &custom);
+        NSArray *anchors = CFBridgingRelease(custom) ?: @[];
+        if (!status) {
+            anchors = [anchors arrayByAddingObject:evaluation.chain.lastObject];
+            status = SecTrustSetAnchorCertificates(trust, Ref(CFArrayRef, anchors));
+        }
+        if (!status) {
+            status = SecTrustSetAnchorCertificatesOnly(trust, anchorsOnly);
+        }
+        if (!status) {
+            status = evaluate(trust, &result);
+        }
+        evaluation.chain = CFBridgingRelease(copyChain(trust));
+    }
+    if (status) {
+        return status;
     }
     evaluation.deniedIndex = NSNotFound;
     for (NSUInteger i = 0; settings.count && i < evaluation.chain.count; i++) {
@@ -594,6 +634,12 @@ static OSStatus evaluateChain(SwiptermTrustEvaluation *evaluation) {
     return errSecSuccess;
 }
 
+bool userTrustSettingsEnabled(void) {
+    id disabled = CFBridgingRelease(CFPreferencesCopyValue(
+        CFSTR("DisableUserTrustSettings"), CFSTR("com.apple.security"), kCFPreferencesAnyUser, kCFPreferencesAnyHost));
+    return ![disabled boolValue];
+}
+
 static OSStatus evaluateTrust(SecTrustRef trust, bool refresh, SwiptermTrustEvaluation **out) {
     if (!trust) {
         return errSecParam;
@@ -606,11 +652,14 @@ static OSStatus evaluateTrust(SecTrustRef trust, bool refresh, SwiptermTrustEval
         }
         NSDictionary *user = userTrustSettingsEnabled() ? trustList(kSecTrustSettingsDomainUser) : nil;
         NSArray *settings = @[ trustList(kSecTrustSettingsDomainAdmin) ?: @{}, user ?: @{} ];
+        SecTrustOptionFlags options = [objc_getAssociatedObject(Obj(trust), &trustOptionsKey) unsignedIntValue];
         SwiptermTrustEvaluation *evaluation = objc_getAssociatedObject(Obj(trust), &key);
-        if (refresh || ![evaluation.input isEqual:input] || ![evaluation.settings isEqual:settings]) {
+        if (refresh || ![evaluation.input isEqual:input] || ![evaluation.settings isEqual:settings] ||
+            evaluation.options != options) {
             evaluation = [SwiptermTrustEvaluation new];
             evaluation.input = input;
             evaluation.settings = settings;
+            evaluation.options = options;
             OSStatus status = evaluateChain(evaluation);
             if (status) {
                 return status;

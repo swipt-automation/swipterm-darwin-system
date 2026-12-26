@@ -2,8 +2,6 @@
 #include <libproc.h>
 #include <mach-o/dyld.h>
 
-extern int proc_pidpath_audittoken(audit_token_t *, void *, uint32_t);
-
 NSString *guestExecutable(pid_t pid) {
     char path[PROC_PIDPATHINFO_MAXSIZE];
     uint32_t size = sizeof(path);
@@ -24,42 +22,6 @@ static OSStatus staticCode(NSString *path, SecStaticCodeRef *code) {
     }
     OSStatus status = SecStaticCodeCreateWithPath(url, kSecCSDefaultFlags, code);
     CFRelease(url);
-    return status;
-}
-
-SEC OSStatus SecCodeCopyGuestWithAttributes(SecCodeRef host, CFDictionaryRef attributes, SecCSFlags flags,
-                                            SecCodeRef *guest) {
-    if (host) {
-        return errSecCSNoSuchCode;
-    }
-    if (flags) {
-        return errSecCSInvalidFlags;
-    }
-    NSDictionary *query = Obj(attributes);
-    NSString *path;
-    NSData *audit = query[@"audit"];
-    if (audit) {
-        audit_token_t token;
-        if (audit.length != sizeof(token)) {
-            return errSecCSInvalidAttributeValues;
-        }
-        [audit getBytes:&token length:sizeof(token)];
-        char buffer[PROC_PIDPATHINFO_MAXSIZE];
-        if (proc_pidpath_audittoken(&token, buffer, sizeof(buffer)) > 0) {
-            path = @(buffer);
-        }
-    } else if (query[@"pid"]) {
-        path = guestExecutable([query[@"pid"] intValue]);
-    } else if (!query.count) {
-        path = guestExecutable(getpid());
-    } else {
-        return errSecCSInvalidAttributeValues;
-    }
-    SecStaticCodeRef code = NULL;
-    OSStatus status = staticCode(path, &code);
-    if (!status) {
-        *guest = (SecCodeRef)code;
-    }
     return status;
 }
 

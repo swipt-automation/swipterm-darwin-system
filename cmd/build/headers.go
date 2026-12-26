@@ -56,6 +56,7 @@ var headers = []header{
 	{libcSource, "os/assumes.h", "os/assumes.h"},
 	{libcSource, "nls/FreeBSD/msgcat.h", "msgcat.h"},
 	{libinfoSource, "membership.subproj/membershipPriv.h", "membershipPriv.h"},
+	{libinfoSource, "lookup.subproj/si_compare.h", "si_compare.h"},
 	{launchdSource, "liblaunch/vproc_priv.h", "vproc_priv.h"},
 	{securitySource, "OSX/libsecurity_codesigning/lib/CSCommonPriv.h", "Security/CSCommonPriv.h"},
 	{securitySource, "OSX/libsecurity_codesigning/lib/SecCodePriv.h", "Security/SecCodePriv.h"},

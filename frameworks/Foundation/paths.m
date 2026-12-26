@@ -3,8 +3,11 @@
 
 #import <objc/runtime.h>
 #include <errno.h>
+#include <grp.h>
+#include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -63,6 +66,73 @@ static NSURL *resource_url(NSURL *url, bool follow) {
     return source == host ? url : url_for_host_path(host, url.hasDirectoryPath);
 }
 
+// MARK: - Attributes
+
+// The host's file manager tells of the owner and the permissions of the host file.
+static NSDictionary *guest_attributes(NSDictionary *attributes, const struct stat *info) {
+    NSMutableDictionary *result = [attributes mutableCopy];
+    const struct passwd *user = getpwuid(info->st_uid);
+    const struct group *group = getgrgid(info->st_gid);
+    result[NSFileOwnerAccountID] = @(info->st_uid);
+    result[NSFileOwnerAccountName] = user != nullptr ? @(user->pw_name) : nil;
+    result[NSFileGroupOwnerAccountID] = @(info->st_gid);
+    result[NSFileGroupOwnerAccountName] = group != nullptr ? @(group->gr_name) : nil;
+    result[NSFilePosixPermissions] = @(info->st_mode & ALLPERMS);
+    result[NSFileSystemNumber] = @(info->st_dev);
+    // The container keeps the attributes of the guest in extended attributes that guests do not see.
+    NSMutableDictionary *extended = [result[@"NSFileExtendedAttributes"] mutableCopy];
+    for (NSString *name in extended.allKeys) {
+        if ([name hasPrefix:@"com.swipterm."]) {
+            [extended removeObjectForKey:name];
+        }
+    }
+    result[@"NSFileExtendedAttributes"] = extended.count != 0 ? extended : nil;
+    return result;
+}
+
+// Sets what the host's file manager cannot.
+static bool set_guest_attributes(NSString *file, NSDictionary *attributes) {
+    const char *path = file.fileSystemRepresentation;
+    NSNumber *uid = attributes[NSFileOwnerAccountID];
+    NSNumber *gid = attributes[NSFileGroupOwnerAccountID];
+    NSString *user = attributes[NSFileOwnerAccountName];
+    NSString *group = attributes[NSFileGroupOwnerAccountName];
+    if (uid == nil && user != nil) {
+        const struct passwd *entry = getpwnam(user.UTF8String);
+        uid = entry != nullptr ? @(entry->pw_uid) : nil;
+    }
+    if (gid == nil && group != nil) {
+        const struct group *entry = getgrnam(group.UTF8String);
+        gid = entry != nullptr ? @(entry->gr_gid) : nil;
+    }
+    if ((uid != nil || gid != nil) && chown(path, uid != nil ? uid.unsignedIntValue : (uid_t)-1,
+                                            gid != nil ? gid.unsignedIntValue : (gid_t)-1) != 0) {
+        return false;
+    }
+    NSNumber *permissions = attributes[NSFilePosixPermissions];
+    return permissions == nil || chmod(path, permissions.unsignedShortValue) == 0;
+}
+
+// Takes the attributes that set_guest_attributes sets out of `attributes`.
+static NSDictionary *take_guest_attributes(NSDictionary **attributes, bool permissions) {
+    NSMutableDictionary *taken = [NSMutableDictionary dictionary];
+    for (NSFileAttributeKey key in @[
+             NSFileOwnerAccountID, NSFileOwnerAccountName, NSFileGroupOwnerAccountID, NSFileGroupOwnerAccountName,
+             NSFilePosixPermissions
+         ]) {
+        if (permissions || ![key isEqualToString:NSFilePosixPermissions]) {
+            taken[key] = (*attributes)[key];
+        }
+    }
+    if (taken.count == 0) {
+        return nil;
+    }
+    NSMutableDictionary *rest = [*attributes mutableCopy];
+    [rest removeObjectsForKeys:taken.allKeys];
+    *attributes = rest;
+    return taken;
+}
+
 // MARK: - Table
 
 typedef void *(*forward)(void *, SEL, void *, void *, void *, void *, void *, void *);
@@ -84,6 +154,59 @@ typedef struct {
     bool create_directory;
     bool wrapper_write;
 } path_hook;
+
+// What a method does with files, by its selector.
+typedef struct {
+    // Bit n set: the method can create a file at argument n.
+    uint8_t creates;
+    // Whether the result is a dictionary of the attributes of the file at the first argument.
+    bool describes;
+    // The argument with the attributes to set, or -1, and that with the file to set them for.
+    int8_t attributes;
+    int8_t target;
+} file_effect;
+
+static file_effect selector_effect(const path_hook *hook) {
+    static const char *const creators[] = {
+        "write", "create", "_web_create", "archive", "initWithPath:flags:", "initWithURL:flags:",
+    };
+    static const char *const descriptions[] = {
+        "attributesOfItemAtPath:error:",
+        "_attributesOfItemAtPath:filterResourceFork:error:",
+        "_attributesOfItemAtURL:filterResourceFork:error:",
+        "fileAttributesAtPath:traverseLink:",
+    };
+
+    static const struct {
+        const char *selector;
+        int8_t attributes;
+        int8_t target;
+    } setters[] = {
+        {"setAttributes:ofItemAtPath:error:", 0, 1},
+        {"changeFileAttributes:atPath:", 0, 1},
+        {"createDirectoryAtPath:attributes:", 1, 0},
+        {"createDirectoryAtPath:withIntermediateDirectories:attributes:error:", 2, 0},
+        {"createDirectoryAtURL:withIntermediateDirectories:attributes:error:", 2, 0},
+        {"createFileAtPath:contents:attributes:", 2, 0},
+    };
+
+    file_effect effect = {.attributes = -1};
+    for (size_t index = 0; index < sizeof(creators) / sizeof(*creators); ++index) {
+        if (strncmp(hook->selector, creators[index], strlen(creators[index])) == 0) {
+            effect.creates = hook->follow | hook->nofollow;
+        }
+    }
+    for (size_t index = 0; index < sizeof(descriptions) / sizeof(*descriptions); ++index) {
+        effect.describes |= strcmp(hook->selector, descriptions[index]) == 0;
+    }
+    for (size_t index = 0; index < sizeof(setters) / sizeof(*setters); ++index) {
+        if (strcmp(hook->selector, setters[index].selector) == 0) {
+            effect.attributes = setters[index].attributes;
+            effect.target = setters[index].target;
+        }
+    }
+    return effect;
+}
 
 #define ERR(index) .error = index
 #define NO_ERR .error = -1
@@ -120,28 +243,27 @@ static bool can_create_directories(NSURL *url, void *error) {
         return true;
     }
     NSString *path = url.path;
+    bool blocked = false;
     struct stat info;
-    for (NSString *part = path; part.length > 1; part = part.stringByDeletingLastPathComponent) {
+    for (NSString *part = path; part.length > 1 && !blocked; part = part.stringByDeletingLastPathComponent) {
         const char *name = part.fileSystemRepresentation;
         if (lstat(name, &info) == 0) {
             if (!S_ISLNK(info.st_mode) || stat(name, &info) == 0) {
                 return true;
             }
-            break;
-        }
-        if (errno == ENOTDIR) {
-            break;
-        }
-        if (errno != ENOENT) {
+            blocked = true;
+        } else if (errno == ENOTDIR) {
+            blocked = true;
+        } else if (errno != ENOENT) {
             return true;
         }
     }
-    if (error != nullptr) {
+    if (blocked && error != nullptr) {
         *(void **)error = autoreleased([NSError errorWithDomain:NSCocoaErrorDomain
                                                            code:NSFileWriteUnknownError
                                                        userInfo:@{NSFilePathErrorKey : path}]);
     }
-    return false;
+    return !blocked;
 }
 
 // Foundation tests whether the destination exists before replacing it.
@@ -196,11 +318,34 @@ static bool replace_link(NSFileWrapper *wrapper, NSString *path, NSUInteger opti
     }
 }
 
+static NSString *path_of(id file) {
+    return [file isKindOfClass:NSURL.class] ? [file path] : file;
+}
+
 static id path_forwarder(IMP original, SEL selector, path_hook hook) {
     forward call = (forward)original;
+    file_effect effect = selector_effect(&hook);
     return ^void *(void *self, void *a0, void *a1, void *a2, void *a3, void *a4, void *a5) {
         void *arguments[6] = {a0, a1, a2, a3, a4, a5};
         id holders[6];
+        NSString *target = nil;
+        NSDictionary *attributes = nil;
+        __attribute__((objc_precise_lifetime)) NSDictionary *host_attributes = nil;
+        if (effect.describes || effect.attributes >= 0) {
+            id file = (__bridge id)arguments[effect.target];
+            target = already_forwarded(file) ? nil : path_of(file);
+        }
+        if (target.length > 0 && effect.attributes >= 0) {
+            host_attributes = (__bridge NSDictionary *)arguments[effect.attributes];
+            // The host gives the permissions to what it creates.
+            attributes = take_guest_attributes(&host_attributes, effect.creates == 0);
+            arguments[effect.attributes] = (__bridge void *)host_attributes;
+            struct stat info;
+            if (strncmp(hook.selector, "createDirectory", 15) == 0 && attributes != nil &&
+                lstat(target.fileSystemRepresentation, &info) == 0) {
+                attributes = nil;
+            }
+        }
         for (int index = 0; index < 6; ++index) {
             uint8_t bit = (uint8_t)(1U << index);
             if (((hook.follow | hook.nofollow) & bit) != 0) {
@@ -259,6 +404,14 @@ static id path_forwarder(IMP original, SEL selector, path_hook hook) {
             }
             self = (__bridge void *)host_self;
         }
+        void *creations[6] = {};
+        for (int index = 0; index < 6; ++index) {
+            if ((effect.creates & (1U << index)) != 0) {
+                id file = (__bridge id)arguments[index];
+                NSString *path = [file isKindOfClass:NSURL.class] ? physical_path(file, @selector(path)) : file;
+                creations[index] = swipterm_creation_begin(path.UTF8String);
+            }
+        }
         id __strong *previous = forwarded_paths;
         forwarded_paths = holders;
         void *result;
@@ -267,9 +420,32 @@ static id path_forwarder(IMP original, SEL selector, path_hook hook) {
                           arguments[5]);
         } @finally {
             forwarded_paths = previous;
+            for (int index = 0; index < 6; ++index) {
+                swipterm_creation_end(creations[index]);
+            }
+        }
+        if (strcmp(hook.cls, "NSOutputStream") == 0 && result != nullptr) {
+            id file = (__bridge id)arguments[0];
+            objc_setAssociatedObject((__bridge id)result, sel_registerName(SWIPTERM_STREAM_PATH),
+                                     [file isKindOfClass:NSURL.class] ? physical_path(file, @selector(path)) : file,
+                                     OBJC_ASSOCIATION_COPY);
         }
         if (hook.error >= 0) {
             guest_error(arguments[hook.error]);
+        }
+        if (effect.describes && result != nullptr && target.length > 0) {
+            struct stat info;
+            const char *path = target.fileSystemRepresentation;
+            bool follow = strcmp(hook.selector, "fileAttributesAtPath:traverseLink:") == 0 && (BOOL)(uintptr_t)a1;
+            if ((follow ? stat(path, &info) : lstat(path, &info)) == 0) {
+                result = autoreleased(guest_attributes((__bridge NSDictionary *)result, &info));
+            }
+        }
+        if (attributes != nil && (BOOL)(uintptr_t)result && !set_guest_attributes(target, attributes)) {
+            if (hook.error >= 0) {
+                path_error(arguments[hook.error]);
+            }
+            return nullptr;
         }
         if (hook.result_path && result != nullptr && host_self != nil) {
             NSString *guest = guest_path((__bridge NSString *)result);
@@ -311,6 +487,18 @@ static void table_init(void) {
         hook_cluster(hook_classes(cls), selector, hook.class_method,
                      ^id(IMP original) { return path_forwarder(original, selector, hook); });
     }
+}
+
+static void streams_init(void) {
+    Class stream = object_getClass([NSOutputStream outputStreamToMemory]);
+    hook(stream, @selector(open), false, ^id(IMP original) {
+        return ^(id self) {
+            NSString *path = objc_getAssociatedObject(self, sel_registerName(SWIPTERM_STREAM_PATH));
+            void *creation = swipterm_creation_begin(path.UTF8String);
+            ((void (*)(id, SEL))original)(self, @selector(open));
+            swipterm_creation_end(creation);
+        };
+    });
 }
 
 // MARK: - Strings
@@ -372,8 +560,99 @@ SWIPTERM_EXPORT long _NXMakeDirs(NSString *path, long mode) {
 
 // MARK: - File manager
 
+static NSError *trash_error(NSURL *url, int code) {
+    NSInteger cocoa = NSFileWriteUnknownError;
+    switch (code) {
+    case ENOENT:
+        cocoa = NSFileNoSuchFileError;
+        break;
+    case EACCES:
+    case EPERM:
+        cocoa = NSFileWriteNoPermissionError;
+        break;
+    case EROFS:
+        cocoa = NSFeatureUnsupportedError;
+        break;
+    }
+    return [NSError errorWithDomain:NSCocoaErrorDomain
+                               code:cocoa
+                           userInfo:@{
+                               NSURLErrorKey : url,
+                               @"NSUserStringVariant" : @"Trash",
+                               NSUnderlyingErrorKey : [NSError errorWithDomain:NSPOSIXErrorDomain
+                                                                          code:code
+                                                                      userInfo:nil],
+                           }];
+}
+
+static NSString *move_into(NSString *trash, NSString *path) {
+    if (mkdir(trash.fileSystemRepresentation, 0700) != 0 && errno != EEXIST) {
+        return nil;
+    }
+    NSString *name = path.lastPathComponent;
+    NSString *target = [trash stringByAppendingPathComponent:name];
+    while (renamex_np(path.fileSystemRepresentation, target.fileSystemRepresentation, RENAME_EXCL) != 0) {
+        if (errno != EEXIST) {
+            return nil;
+        }
+        NSDateFormatter *formatter = [NSDateFormatter new];
+        formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+        formatter.dateFormat = @"HH-mm-ss-SSS";
+        NSString *unique = [NSString stringWithFormat:@"%@ %@", name, [formatter stringFromDate:[NSDate date]]];
+        if (name.pathExtension.length > 0) {
+            unique = [unique stringByAppendingPathExtension:name.pathExtension];
+        }
+        target = [trash stringByAppendingPathComponent:unique];
+    }
+    return target;
+}
+
+static NSString *move_to_trash(NSString *path) {
+    struct stat info;
+    if (lstat(path.fileSystemRepresentation, &info) != 0) {
+        return nil;
+    }
+    NSString *trash = [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"];
+    NSString *parent = path.stringByDeletingLastPathComponent;
+    if ([parent.stringByStandardizingPath isEqual:trash.stringByStandardizingPath]) {
+        return path;
+    }
+    NSString *target = move_into(trash, path);
+    if (target != nil || errno != EXDEV) {
+        return target;
+    }
+    // Other volumes have a trash of their own.
+    struct statfs volume;
+    if (statfs(parent.fileSystemRepresentation, &volume) != 0) {
+        return nil;
+    }
+    NSString *trashes = [@(volume.f_mntonname) stringByAppendingPathComponent:@".Trashes"];
+    if (mkdir(trashes.fileSystemRepresentation, 0333) == 0) {
+        chmod(trashes.fileSystemRepresentation, S_ISVTX | 0333);
+    } else if (errno != EEXIST) {
+        return nil;
+    }
+    return move_into([trashes stringByAppendingPathComponent:[NSString stringWithFormat:@"%u", getuid()]], path);
+}
+
 static void file_manager_init(void) {
     Class manager = NSFileManager.class;
+    // The host has a trash only for the documents of its applications.
+    hook(manager, @selector(trashItemAtURL:resultingItemURL:error:), false, ^id(IMP original) {
+        return ^BOOL(NSFileManager *self, NSURL *url, void *result, void *error) {
+            NSString *target = url.isFileURL ? move_to_trash(url.path.stringByStandardizingPath) : nil;
+            if (target == nil) {
+                if (error != nullptr) {
+                    *(void **)error = autoreleased(trash_error(url, url.isFileURL ? errno : EINVAL));
+                }
+                return NO;
+            }
+            if (result != nullptr) {
+                *(void **)result = autoreleased([NSURL fileURLWithPath:target]);
+            }
+            return YES;
+        };
+    });
     // The destination is the text stored in the link, even for absolute paths.
     hook(manager, @selector(createSymbolicLinkAtURL:withDestinationURL:error:), false, ^id(IMP original) {
         return ^BOOL(NSFileManager *self, NSURL *link, NSURL *target, NSError **error) {
@@ -401,9 +680,35 @@ static void file_manager_init(void) {
                                                                url);
         };
     });
-    // A file the guest can execute may live on a host volume that disallows execution.
-    hook(manager, @selector(isExecutableFileAtPath:), false, ^id(IMP original) {
-        return ^BOOL(id self, NSString *path) { return access(path.fileSystemRepresentation, X_OK) == 0; };
+
+    // The permissions of the host file are not those of the file, and a file the guest can execute may live on a host
+    // volume that disallows execution.
+    const struct {
+        SEL selector;
+        int mode;
+    } tests[] = {
+        {@selector(isReadableFileAtPath:), R_OK},
+        {@selector(isWritableFileAtPath:), W_OK},
+        {@selector(isExecutableFileAtPath:), X_OK},
+    };
+
+    for (size_t index = 0; index < sizeof(tests) / sizeof(*tests); ++index) {
+        int mode = tests[index].mode;
+        hook(manager, tests[index].selector, false, ^id(IMP original) {
+            return ^BOOL(id self, NSString *path) {
+                return path.length > 0 && access(path.fileSystemRepresentation, mode) == 0;
+            };
+        });
+    }
+    hook(manager, @selector(isDeletableFileAtPath:), false, ^id(IMP original) {
+        return ^BOOL(id self, NSString *path) {
+            struct stat info;
+            if (path.length == 0 || lstat(path.fileSystemRepresentation, &info) != 0) {
+                return NO;
+            }
+            NSString *parent = path.stringByDeletingLastPathComponent;
+            return access(parent.length != 0 ? parent.fileSystemRepresentation : ".", W_OK) == 0;
+        };
     });
     hook(manager, @selector(currentDirectoryPath), false, ^id(IMP original) {
         return ^NSString *(id self) {
@@ -642,6 +947,11 @@ static id guest_resource_value(NSURL *url, NSString *key, id value) {
     if ([key isEqual:NSURLTypeIdentifierKey] && url.isFileURL &&
         ([value isEqual:@"public.folder"] || [value isEqual:@"public.directory"] ||
          [value isEqual:@"com.apple.package"])) {
+        NSString *path = url.path.stringByStandardizingPath;
+        struct statfs volume;
+        if (statfs(path.fileSystemRepresentation, &volume) == 0 && [path isEqual:@(volume.f_mntonname)]) {
+            return @"public.volume";
+        }
         NSDictionary *types = objc_getAssociatedObject(NSURL.class, SWIPTERM_PACKAGE_TYPES);
         return types[url.pathExtension.lowercaseString] ?: value;
     }
@@ -704,6 +1014,9 @@ static void urls_init(void) {
                     *(void **)value = autoreleased(guest);
                 }
             }
+            if (!ok) {
+                guest_error(error);
+            }
             return ok;
         };
     });
@@ -726,8 +1039,12 @@ static void urls_init(void) {
                 }
                 return ok;
             }
-            return ((BOOL (*)(NSURL *, SEL, id, NSString *, void *))original)(
+            BOOL ok = ((BOOL (*)(NSURL *, SEL, id, NSString *, void *))original)(
                 resource, @selector(setResourceValue:forKey:error:), value, key, error);
+            if (!ok) {
+                guest_error(error);
+            }
+            return ok;
         };
     });
     hook(url, @selector(resourceValuesForKeys:error:), false, ^id(IMP original) {
@@ -740,6 +1057,7 @@ static void urls_init(void) {
             NSDictionary *values = ((NSDictionary * (*)(NSURL *, SEL, NSArray *, void *))
                                         original)(resource, @selector(resourceValuesForKeys:error:), keys, error);
             if (values == nil) {
+                guest_error(error);
                 return nil;
             }
             NSMutableDictionary *result = nil;
@@ -912,6 +1230,7 @@ static void downloads_init(void) {
 void paths_init(void) {
     strings_init();
     table_init();
+    streams_init();
     file_manager_init();
     urls_init();
     url_cache_init();

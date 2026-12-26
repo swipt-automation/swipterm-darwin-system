@@ -3,19 +3,19 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-static NSURLSessionConfiguration *configuration(NSDictionary *network) {
+static NSURLSessionConfiguration *configuration(NSDictionary *options) {
     NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
     config.HTTPCookieStorage = nil;
     config.URLCredentialStorage = nil;
     config.URLCache = nil;
     config.HTTPAdditionalHeaders = @{@"User-Agent" : @"MobileAsset"};
-    config.allowsCellularAccess = [network[@"allowsCellularAccess"] boolValue];
-    config.allowsExpensiveNetworkAccess = [network[@"allowsExpensive"] boolValue];
-    if (network[@"allowsConstrained"]) {
-        config.allowsConstrainedNetworkAccess = [network[@"allowsConstrained"] boolValue];
+    config.allowsCellularAccess = [options[@"allowsCellularAccess"] boolValue];
+    config.allowsExpensiveNetworkAccess = [options[@"allowsExpensive"] boolValue];
+    if (options[@"allowsConstrained"]) {
+        config.allowsConstrainedNetworkAccess = [options[@"allowsConstrained"] boolValue];
     }
-    config.discretionary = [network[@"discretionary"] boolValue];
-    int64_t timeout = [network[@"timeoutIntervalForResource"] longLongValue];
+    config.discretionary = [options[@"discretionary"] boolValue];
+    int64_t timeout = [options[@"timeoutIntervalForResource"] longLongValue];
     if (timeout > 0) {
         config.timeoutIntervalForResource = timeout;
     }
@@ -75,29 +75,32 @@ bool transfer_cancel(NSString *path) {
     }
 }
 
-asset_status catalog_fetch(NSString *type, NSDictionary *request, NSString *path, NSString *original, NSError **error) {
+asset_status catalog_fetch(NSString *type, NSDictionary *request, NSString *path, NSError **error) {
     NSMutableDictionary *parameters = [@{
         @"AssetType" : type,
         @"ProductName" : @"macOS",
         @"ClientVersion" : @2,
-        @"AssetAudience" : @"02d8e57e-dd1c-4090-aa50-b4ed2aef0062"
+        @"AssetAudience" : request[@"audience"] ?: @"02d8e57e-dd1c-4090-aa50-b4ed2aef0062"
     } mutableCopy];
-    if (request[@"build"]) {
-        parameters[@"RequestedBuild"] = request[@"build"];
+    NSDictionary *options = request[@"options"];
+    [parameters addEntriesFromDictionary:options[@"AdditionalServerParams"] ?: @{}];
+    if (![NSJSONSerialization isValidJSONObject:parameters]) {
+        return ASSET_BAD_REQUEST;
     }
-    NSURL *url = [NSURL URLWithString:@"https://gdmf.apple.com/v2/assets"];
+    NSString *server = request[@"server"] ?: @"https://gdmf.apple.com/v2/assets";
+    NSURL *url = [NSURL URLWithString:server];
+    if (!url) {
+        return ASSET_BAD_URL;
+    }
     NSMutableURLRequest *post = [NSMutableURLRequest requestWithURL:url];
     post.HTTPMethod = @"POST";
     post.HTTPBody = [NSJSONSerialization dataWithJSONObject:parameters options:0 error:error];
-    if (!post.HTTPBody) {
-        return ASSET_BAD_REQUEST;
-    }
     [post setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     __block NSData *body;
     __block NSError *failure;
     __block NSInteger status;
-    NSURLSession *session = [NSURLSession sessionWithConfiguration:configuration(request[@"network"])];
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:configuration(options)];
     NSURLSessionDataTask *task = [session dataTaskWithRequest:post
                                             completionHandler:^(NSData *data, NSURLResponse *response, NSError *issue) {
                                                 status = [(NSHTTPURLResponse *)response statusCode];
@@ -114,7 +117,7 @@ asset_status catalog_fetch(NSString *type, NSDictionary *request, NSString *path
     if (status != 200) {
         return ASSET_BAD_RESPONSE;
     }
-    NSDictionary *catalog = asset_catalog(body, type);
+    NSDictionary *catalog = asset_catalog(body, type, server);
     if (!catalog) {
         return ASSET_BAD_CATALOG;
     }
@@ -130,10 +133,7 @@ asset_status catalog_fetch(NSString *type, NSDictionary *request, NSString *path
     if (previous && ![previous writeToFile:purged options:NSDataWritingAtomic error:error]) {
         return ASSET_IO_ERROR;
     }
-    if (![xml writeToFile:path options:NSDataWritingAtomic error:error]) {
-        return ASSET_IO_ERROR;
-    }
-    return [body writeToFile:original options:NSDataWritingAtomic error:error] ? ASSET_OK : ASSET_IO_ERROR;
+    return [xml writeToFile:path options:NSDataWritingAtomic error:error] ? ASSET_OK : ASSET_IO_ERROR;
 }
 
 @interface AssetTransfer : NSObject <NSURLSessionDataDelegate>
@@ -214,7 +214,7 @@ asset_status catalog_fetch(NSString *type, NSDictionary *request, NSString *path
 
 @end
 
-asset_status asset_transfer(NSDictionary *record, NSString *path, NSDictionary *network, bool (^progress)(uint64_t),
+asset_status asset_transfer(NSDictionary *record, NSString *path, NSDictionary *options, bool (^progress)(uint64_t),
                             NSError **error) {
     NSURL *url = [NSURL URLWithString:[record[@"__BaseURL"] stringByAppendingString:record[@"__RelativePath"]]];
     if (![url.scheme isEqual:@"https"]) {
@@ -240,7 +240,7 @@ asset_status asset_transfer(NSDictionary *record, NSString *path, NSDictionary *
         if (offset) {
             [request setValue:[NSString stringWithFormat:@"bytes=%lld-", offset] forHTTPHeaderField:@"Range"];
         }
-        NSURLSession *session = [NSURLSession sessionWithConfiguration:configuration(network)
+        NSURLSession *session = [NSURLSession sessionWithConfiguration:configuration(options)
                                                               delegate:transfer
                                                          delegateQueue:nil];
         run_transfer(path, [session dataTaskWithRequest:request], transfer.done);

@@ -2,6 +2,7 @@
 #import <Security/oidsalg.h>
 #import <Security/SecPolicySearch.h>
 
+extern SInt32 *SecTrustCopyStatusCodes(SecTrustRef, CFIndex, CFIndex *);
 extern void SecPolicySetOptionsValue(SecPolicyRef, CFStringRef, CFTypeRef);
 
 static const struct {
@@ -117,19 +118,58 @@ SEC OSStatus SecPolicySearchCopyNext(SecPolicySearchRef search, SecPolicyRef *ou
 }
 
 SEC OSStatus SecTrustSetParameters(SecTrustRef trust, CSSM_TP_ACTION action, CFDataRef data) {
-    if (action != CSSM_TP_ACTION_DEFAULT || CFDataGetLength(data) < (CFIndex)sizeof(CSSM_APPLE_TP_ACTION_DATA)) {
-        return errSecParam;
+    (void)action;
+    CSSM_APPLE_TP_ACTION_DATA value = {0};
+    if (data) {
+        CFDataGetBytes(data, CFRangeMake(0, MIN(CFDataGetLength(data), (CFIndex)sizeof(value))), (UInt8 *)&value);
     }
-    CSSM_APPLE_TP_ACTION_DATA value;
-    memcpy(&value, CFDataGetBytePtr(data), sizeof(value));
-    return SecTrustSetNetworkFetchAllowed(trust, (value.ActionFlags & CSSM_TP_ACTION_FETCH_CERT_FROM_NET) != 0);
+    return SecTrustSetOptions(trust, value.ActionFlags);
+}
+
+static unsigned severity(CSSM_RETURN code) {
+    switch (code) {
+    case CSSMERR_TP_CERT_REVOKED:
+    case CSSMERR_APPLETP_TRUST_SETTING_DENY:
+        return 1;
+    case CSSMERR_APPLETP_NO_BASIC_CONSTRAINTS:
+    case CSSMERR_APPLETP_UNKNOWN_QUAL_CERT_STATEMENT:
+    case CSSMERR_APPLETP_INVALID_EMPTY_SUBJECT:
+    case CSSMERR_APPLETP_INVALID_AUTHORITY_ID:
+    case CSSMERR_TP_INVALID_CERTIFICATE:
+    case CSSMERR_APPLETP_UNKNOWN_CRITICAL_EXTEN:
+        return 2;
+    case CSSMERR_TP_CERT_EXPIRED:
+        return 3;
+    case CSSMERR_TP_NOT_TRUSTED:
+    case CSSMERR_APPLETP_CS_BAD_CERT_CHAIN_LENGTH:
+        return 4;
+    default:
+        return 5;
+    }
 }
 
 SEC OSStatus SecTrustGetCssmResultCode(SecTrustRef trust, OSStatus *result) {
-    CFErrorRef error = NULL;
-    *result = SecTrustEvaluateWithError(trust, &error) ? 0 : error ? (OSStatus)CFErrorGetCode(error) : errSecNotTrusted;
-    if (error) {
-        CFRelease(error);
+    if (!trust || !result) {
+        return errSecParam;
+    }
+    *result = 0;
+    SecTrustResultType trusted = kSecTrustResultInvalid;
+    SecTrustGetTrustResult(trust, &trusted);
+    if (trusted == kSecTrustResultProceed || trusted == kSecTrustResultUnspecified) {
+        return 0;
+    }
+    unsigned best = UINT_MAX;
+    for (CFIndex i = 0, count = SecTrustGetCertificateCount(trust); i < count; i++) {
+        CFIndex length;
+        SInt32 *codes = SecTrustCopyStatusCodes(trust, i, &length);
+        for (CFIndex j = 0; codes && j < length; j++) {
+            unsigned priority = severity(codes[j]);
+            if (priority < best) {
+                best = priority;
+                *result = codes[j];
+            }
+        }
+        free(codes);
     }
     return 0;
 }

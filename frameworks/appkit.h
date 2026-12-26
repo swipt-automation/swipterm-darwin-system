@@ -68,3 +68,53 @@ SWIPTERM_EXPORT
 @property(nonatomic, copy) NSString *stringValue;
 @property(nonatomic, copy) NSAttributedString *attributedStringValue;
 @end
+
+@class NSGraphicsContext;
+
+SWIPTERM_EXPORT
+@interface NSImage : NSObject <NSCopying, NSSecureCoding>
+@property(nonatomic) CGSize size;
+@property(nonatomic, readonly, copy) NSString *name;
+- (instancetype)initWithSize:(CGSize)size;
+- (instancetype)initWithData:(NSData *)data;
+- (instancetype)initWithContentsOfFile:(NSString *)path;
+- (instancetype)initWithContentsOfURL:(NSURL *)url;
+- (CGImageRef)CGImageForProposedRect:(CGRect *)rect context:(NSGraphicsContext *)context hints:(NSDictionary *)hints;
+@end
+
+SWIPTERM_EXPORT
+@interface NSGraphicsContext : NSObject
+@property(class, nonatomic, strong) NSGraphicsContext *currentContext;
+@property(nonatomic, readonly) CGContextRef CGContext;
+@property(nonatomic, readonly, getter=isFlipped) BOOL flipped;
+@end
+
+SWIPTERM_EXPORT
+@interface NSRunningApplication : NSObject
+@property(readonly, getter=isTerminated) BOOL terminated;
+@property(readonly, getter=isFinishedLaunching) BOOL finishedLaunching;
+@property(readonly, getter=isHidden) BOOL hidden;
+@property(readonly, getter=isActive) BOOL active;
+@property(readonly) BOOL ownsMenuBar;
+@property(readonly) NSInteger activationPolicy;
+@property(readonly, copy) NSString *localizedName;
+@property(readonly, copy) NSString *bundleIdentifier;
+@property(readonly, copy) NSURL *bundleURL;
+@property(readonly, copy) NSURL *executableURL;
+@property(readonly) pid_t processIdentifier;
+@property(readonly, copy) NSDate *launchDate;
+@property(readonly, strong) NSImage *icon;
+@property(readonly) NSInteger executableArchitecture;
+@property(class, readonly, strong) NSRunningApplication *currentApplication;
++ (NSArray<NSRunningApplication *> *)runningApplications;
++ (NSArray<NSRunningApplication *> *)runningApplicationsWithBundleIdentifier:(NSString *)identifier;
++ (instancetype)runningApplicationWithProcessIdentifier:(pid_t)pid;
+- (instancetype)initWithProcessIdentifier:(pid_t)pid bundleURL:(NSURL *)url;
+@end
+
+SWIPTERM_EXPORT
+@interface NSWorkspace : NSObject
+@property(class, readonly, strong) NSWorkspace *sharedWorkspace;
+@property(readonly, strong) NSNotificationCenter *notificationCenter;
+- (NSImage *)iconForFile:(NSString *)path;
+@end

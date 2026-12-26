@@ -3,6 +3,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
 #include <sys/sysctl.h>
+#include <unistd.h>
 
 static CFStringRef copy_text(const char *name) {
     char text[256];
@@ -47,6 +48,17 @@ SWIPTERM_EXPORT CFTypeRef ASI_CopyFormattedSerialNumber(void) {
     CFTypeRef serial = IORegistryEntryCreateCFProperty(platform, CFSTR("IOPlatformSerialNumber"), nullptr, 0);
     IOObjectRelease(platform);
     return serial;
+}
+
+SWIPTERM_EXPORT CFStringRef ASI_CopyHostUUID(void) {
+    CFUUIDBytes bytes;
+    if (gethostuuid((uint8_t *)&bytes, &(struct timespec){}) != 0) {
+        return nullptr;
+    }
+    CFUUIDRef uuid = CFUUIDCreateFromUUIDBytes(nullptr, bytes);
+    CFStringRef text = CFUUIDCreateString(nullptr, uuid);
+    CFRelease(uuid);
+    return text;
 }
 
 // Counts CPU packages, not cores.

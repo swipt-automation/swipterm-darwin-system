@@ -146,26 +146,41 @@ static CFURLRef executable_in(CFURLRef directory, CFStringRef name) {
     return url;
 }
 
+static CFURLRef parent_directory(CFURLRef url) {
+    CFURLRef parent = CFURLCreateCopyDeletingLastPathComponent(nullptr, url);
+    CFRelease(url);
+    return parent;
+}
+
+static bool directory_named(CFURLRef url, CFStringRef name) {
+    CFStringRef component = CFURLCopyLastPathComponent(url);
+    bool equal = CFEqual(component, name);
+    CFRelease(component);
+    return equal;
+}
+
+static bool is_flat(CFBundleRef bundle, CFURLRef root) {
+    CFURLRef support = CFBundleCopySupportFilesDirectoryURL(bundle);
+    CFURLRef resources = CFBundleCopyResourcesDirectoryURL(bundle);
+    bool flat = CFEqual(support, root) && CFEqual(resources, root);
+    CFRelease(resources);
+    CFRelease(support);
+    return flat;
+}
+
 // CFBundle_Executable.c only looks in the root for bundles with top-level Resources.
 // The earlier Support Files layout keeps executables one level below the support directory.
 static CFURLRef executable_directory(CFBundleRef bundle, CFURLRef root) {
     CFURLRef support = CFBundleCopySupportFilesDirectoryURL(bundle);
     if (CFEqual(support, root)) {
-        CFURLRef resources = CFBundleCopyResourcesDirectoryURL(bundle);
-        bool flat = CFEqual(resources, root);
-        CFRelease(resources);
-        if (!flat) {
+        if (!is_flat(bundle, root)) {
             CFRelease(support);
             return nullptr;
         }
-    } else {
-        CFStringRef component = CFURLCopyLastPathComponent(support);
-        if (CFEqual(component, CFSTR("Support Files"))) {
-            CFURLRef directory = CFURLCreateCopyAppendingPathComponent(nullptr, support, CFSTR("Executables"), true);
-            CFRelease(support);
-            support = directory;
-        }
-        CFRelease(component);
+    } else if (directory_named(support, CFSTR("Support Files"))) {
+        CFURLRef directory = CFURLCreateCopyAppendingPathComponent(nullptr, support, CFSTR("Executables"), true);
+        CFRelease(support);
+        support = directory;
     }
     return support;
 }
@@ -207,6 +222,48 @@ EXPORT CFURLRef CFBundleCopyExecutableURL(CFBundleRef bundle) {
         return bundle_executable(bundle);
     }
     return host_url(executable, false);
+}
+
+static bool same_file(CFURLRef left, CFURLRef right) {
+    char paths[2][PATH_MAX];
+    return CFURLGetFileSystemRepresentation(left, true, (UInt8 *)paths[0], PATH_MAX) &&
+           CFURLGetFileSystemRepresentation(right, true, (UInt8 *)paths[1], PATH_MAX) &&
+           strcmp(paths[0], paths[1]) == 0;
+}
+
+// The bundle whose main executable is `url`. A directory without an Info.plist that only happens to hold the
+// executable is no bundle.
+extern CFBundleRef _CFBundleCreateWithExecutableURLIfMightBeBundle(CFAllocatorRef allocator, CFURLRef url);
+
+EXPORT CFBundleRef _CFBundleCreateWithExecutableURLIfMightBeBundle(CFAllocatorRef allocator, CFURLRef url) {
+    CFURLRef directory = CFURLCreateCopyDeletingLastPathComponent(nullptr, url);
+    if (directory_named(directory, CFSTR("MacOS"))) {
+        directory = parent_directory(directory);
+        if (directory_named(directory, CFSTR("Executables"))) {
+            directory = parent_directory(directory);
+        }
+        directory = parent_directory(directory);
+    }
+    CFBundleRef bundle = CFBundleCreate(allocator, directory);
+    CFRelease(directory);
+    if (bundle == nullptr) {
+        return nullptr;
+    }
+    CFURLRef executable = CFBundleCopyExecutableURL(bundle);
+    bool found = executable != nullptr && same_file(executable, url);
+    if (executable != nullptr) {
+        CFRelease(executable);
+    }
+    if (found) {
+        CFURLRef root = CFBundleCopyBundleURL(bundle);
+        found = !is_flat(bundle, root) || CFDictionaryGetCount(HOST(CFBundleGetInfoDictionary)(bundle)) > 0;
+        CFRelease(root);
+    }
+    if (!found) {
+        CFRelease(bundle);
+        return nullptr;
+    }
+    return bundle;
 }
 
 CFStringRef current_application(void) {

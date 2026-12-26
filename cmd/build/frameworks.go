@@ -15,7 +15,10 @@ const (
 var frameworks = common.Map([]wrapper{
 	{installName: "/usr/lib/libsqlite3.dylib", links: []string{"Foundation"}},
 	{installName: "/usr/lib/swift/libswiftCore.dylib"},
+	{installName: "/usr/lib/libDiagnosticMessagesClient.dylib", standalone: true},
+	{installName: "/usr/lib/libRosetta.dylib", standalone: true},
 	{installName: "/usr/lib/libcryptex.dylib", standalone: true, links: []string{"Foundation"}},
+	{installName: "/usr/lib/liboah.dylib", standalone: true},
 	{installName: publicFrameworks + "CoreFoundation.framework/Versions/A/CoreFoundation"},
 	{
 		installName: publicFrameworks + "Foundation.framework/Versions/C/Foundation",
@@ -57,7 +60,7 @@ var frameworks = common.Map([]wrapper{
 			publicFrameworks + "Foundation.framework/Versions/C/Foundation",
 			publicFrameworks + "ApplicationServices.framework/Versions/A/ApplicationServices",
 		},
-		links:   []string{"CoreFoundation", "CoreGraphics", "ImageIO", "CoreServices"},
+		links:   []string{"CoreFoundation", "CoreGraphics", "ImageIO", "CoreServices", "DiskArbitration"},
 		cflags:  []string{"-Wno-unused-parameter"},
 		ldflags: []string{"UIKit.tbd", "-Wl,-reexported_symbols_list,UIKit.exp"},
 	},
@@ -67,6 +70,17 @@ var frameworks = common.Map([]wrapper{
 		links:       []string{"CoreFoundation"},
 	},
 	{installName: publicFrameworks + "CoreAudio.framework/Versions/A/CoreAudio", links: []string{"CoreFoundation"}},
+	{installName: publicFrameworks + "QuartzCore.framework/Versions/A/QuartzCore", links: []string{"Foundation"}},
+	{installName: publicFrameworks + "CoreData.framework/Versions/A/CoreData", links: []string{"Foundation"}},
+	{installName: publicFrameworks + "SceneKit.framework/Versions/A/SceneKit", links: []string{"CoreFoundation"}},
+	{
+		installName: privateFrameworks + "CoreThemeDefinition.framework/Versions/A/CoreThemeDefinition",
+		links:       []string{"Foundation", "CoreFoundation"},
+	},
+	{
+		installName: privateFrameworks + "CoreUI.framework/Versions/A/CoreUI",
+		links:       []string{"Foundation", "CoreFoundation"},
+	},
 	{
 		installName: publicFrameworks + "AudioToolbox.framework/Versions/A/AudioToolbox",
 		links:       []string{"CoreAudio", "CoreFoundation"},
@@ -131,7 +145,7 @@ var frameworks = common.Map([]wrapper{
 		standalone:  true,
 		links:       []string{"Foundation", "CoreFoundation"},
 	},
-	{installName: privateFrameworks + "AppServerSupport.framework/Versions/A/AppServerSupport", classes: []string{"OSLaunchdDomain", "OSLaunchdJob"}, links: []string{"Foundation"}},
+	{installName: privateFrameworks + "AppServerSupport.framework/Versions/A/AppServerSupport", classes: []string{"OSLaunchdDomain", "OSLaunchdJob", "OSLaunchdJobInfo", "OSLaunchdJobExitStatus"}, links: []string{"Foundation"}},
 	{installName: privateFrameworks + "AppleSystemInfo.framework/Versions/A/AppleSystemInfo", standalone: true, links: []string{"CoreFoundation", "IOKit"}},
 	{installName: privateFrameworks + "AuthKit.framework/Versions/A/AuthKit", links: []string{"Foundation"}},
 	{installName: privateFrameworks + "CrashReporterSupport.framework/Versions/A/CrashReporterSupport", links: []string{"Foundation"}},
@@ -148,9 +162,13 @@ var frameworks = common.Map([]wrapper{
 	{
 		installName: privateFrameworks + "PackageKit.framework/Versions/A/PackageKit",
 		standalone:  true,
-		links:       []string{"Foundation", "CoreFoundation", "libz", "libcompression"},
+		links:       []string{"Foundation", "CoreServices", "CoreFoundation", "Security", "libxar", "libcompression"},
+		archives:    true,
+		cflags:      []string{"-Wno-deprecated-declarations"},
 	},
+	{installName: privateFrameworks + "StorageKit.framework/Versions/A/StorageKit", standalone: true, links: []string{"Foundation"}},
 	{installName: privateFrameworks + "TCC.framework/Versions/A/TCC", links: []string{"CoreFoundation"}},
+	{installName: privateFrameworks + "login.framework/Versions/A/login", standalone: true},
 
 	// The umbrella frameworks of macOS and the libraries below them, which iOS has at other names or not at all.
 	{
@@ -181,10 +199,10 @@ var frameworks = common.Map([]wrapper{
 	},
 	coreServicesPart("FSEvents"),
 	coreServicesPart("CarbonCore"),
-	coreServicesPart("Metadata"),
 	coreServicesPart("OSServices"),
 	coreServicesPart("AE"),
 	coreServicesPart("LaunchServices", "Security", "CarbonCore"),
+	coreServicesPart("Metadata", "FSEvents", "LaunchServices"),
 	{
 		installName: hiServices,
 		standalone:  true,
@@ -238,17 +256,29 @@ var frameworks = common.Map([]wrapper{
 		standalone:  true,
 		links:       []string{"AppKit", "Foundation", "CoreFoundation"},
 	},
+	{
+		installName: subframework("Quartz", "QuartzComposer"),
+		standalone:  true,
+		links:       []string{"AppKit", "Foundation"},
+	},
 	relocated("Quartz", "PDFKit"),
 	relocated("Quartz", "QuickLookUI"),
 	{
 		installName: publicFrameworks + "Quartz.framework/Versions/A/Quartz",
 		standalone:  true,
 		reexports: []string{
+			subframework("Quartz", "ImageKit"),
+			subframework("Quartz", "QuartzComposer"),
 			publicFrameworks + "PDFKit.framework/Versions/A/PDFKit",
 			publicFrameworks + "QuartzCore.framework/Versions/A/QuartzCore",
 			publicFrameworks + "QuickLookUI.framework/Versions/A/QuickLookUI",
 		},
 	},
+	{installName: publicFrameworks + "AddressBook.framework/Versions/A/AddressBook", links: []string{"AppKit", "Foundation"}},
+	{installName: publicFrameworks + "AppleScriptKit.framework/Versions/A/AppleScriptKit", standalone: true, links: []string{"Foundation"}},
+	{installName: publicFrameworks + "Automator.framework/Versions/A/Automator", standalone: true, links: []string{"AppKit", "Foundation"}},
+	{installName: publicFrameworks + "DiscRecording.framework/Versions/A/DiscRecording", standalone: true, links: []string{"Foundation"}},
+	{installName: publicFrameworks + "OSAKit.framework/Versions/A/OSAKit", standalone: true, links: []string{"AppKit", "Foundation"}},
 	{
 		installName: publicFrameworks + "CoreMIDIServer.framework/Versions/A/CoreMIDIServer",
 		standalone:  true,

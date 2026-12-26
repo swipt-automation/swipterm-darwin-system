@@ -105,7 +105,7 @@ var libraries = []pkg{
 			in("ncurses", steps(makeTargets(), makeInstall)),
 		),
 		ship: []string{
-			"usr/bin/*", "!usr/bin/ncurses5.4-config", "!usr/bin/tabs", "usr/lib/*", "!usr/lib/libform*", "!usr/lib/libmenu*",
+			"usr/bin/*", "!usr/bin/ncurses5.4-config", "!usr/bin/tabs", "usr/lib/*", "!usr/lib/libmenu*",
 			"usr/share/terminfo/", "usr/share/tabset/",
 		},
 	},
@@ -131,10 +131,11 @@ var libraries = []pkg{
 			installDependency,
 		),
 		// curl and Security.framework link the libraries statically.
-		ship: []string{"usr/bin/openssl", "private/etc/ssl/cert.pem", "private/etc/ssl/certs/", "private/etc/ssl/*.cnf"},
+		ship: []string{"private/etc/ssl/cert.pem", "private/etc/ssl/certs/", "private/etc/ssl/*.cnf"},
 	},
 	libreSSL22,
 	libreSSL28,
+	libreSSL33,
 	{
 		name:   "libxml2",
 		source: appleSource("libxml2-39.10"),
@@ -162,6 +163,17 @@ var libraries = []pkg{
 				"LIBXML2_HEADER_PATH="+headers)(b, directory, root)
 		},
 		ship: []string{"usr/lib/libxslt.1.dylib", "usr/lib/libexslt.0.dylib", "usr/bin/xsltproc"},
+	},
+	// The tools that write packages build with its library.
+	{
+		name:   "bomcmds",
+		source: gitSource("bomcmds-1", "https://github.com/LibreDarwin/BomCmds.git", "bomcmds-1", "src/libbom", "src/lsbom", "src/mkbom"),
+		build: steps(
+			compile("usr/bin/lsbom", "-std=c2x", "-D_DARWIN_C_SOURCE", "-Isrc", "-Wl,-dead_strip", "src/lsbom/lsbom.c", "src/libbom/bom_read.c"),
+			compile("usr/bin/mkbom", "-std=c2x", "-D_DARWIN_C_SOURCE", "-Isrc", "-Wl,-dead_strip", "src/mkbom/mkbom.c",
+				"src/libbom/bom_cksum.c", "src/libbom/bom_writer.c", "src/libbom/fs_walk.c"),
+		),
+		ship: []string{"usr/bin/lsbom", "usr/bin/mkbom"},
 	},
 	libcxx,
 	swiftDarwin,
@@ -193,6 +205,9 @@ var libreSSL22 = pkg{
 	ship: []string{"usr/lib/*.dylib"},
 }
 
+// Apple exports the original LibreSSL entry points under legacy names alongside its CommonCrypto versions.
+var libreSSLLegacyAliases = []string{"-Wl,-alias,_SHA256_Init,_SHA256_Init_legacy", "-Wl,-alias,_SHA256_Transform,_SHA256_Transform_legacy"}
+
 var libreSSL28 = pkg{
 	name:   "libressl-2.8",
 	source: gitSource("libressl-portable-2.8.3", "https://github.com/libressl/portable.git", "e9a8c2d292d665e481322f9c8c10c96753299705"),
@@ -205,13 +220,28 @@ var libreSSL28 = pkg{
 				"-DLIBRESSL_APPS=OFF", "-DLIBRESSL_TESTS=OFF", "-DENABLE_ASM=OFF", "-DOPENSSLDIR=/private/etc/ssl",
 				"-DCMAKE_C_COMPILER="+b.cc, "-DCMAKE_C_FLAGS="+strings.Join(b.cflags, " ")),
 			execute("cmake", "--build", "obj", "--target", "crypto", "ssl", "tls", "--parallel", b.jobs),
-			// Apple exports the original LibreSSL entry points under legacy names alongside its CommonCrypto versions.
-			libreSSLLibrary("crypto", 44, "-Wl,-alias,_SHA256_Init,_SHA256_Init_legacy", "-Wl,-alias,_SHA256_Transform,_SHA256_Transform_legacy"),
+			libreSSLLibrary("crypto", 44, libreSSLLegacyAliases...),
 			libreSSLLibrary("ssl", 46, filepath.Join(root, "usr/lib/libcrypto.44.dylib")),
 			libreSSLLibrary("tls", 18, filepath.Join(root, "usr/lib/libcrypto.44.dylib"), filepath.Join(root, "usr/lib/libssl.46.dylib")),
 		)(b, directory, root)
 	},
 	ship: []string{"usr/lib/*.dylib"},
+}
+
+// The version of openssl(1) in macOS, and of the library that the libssh2 of Xcode links.
+var libreSSL33 = pkg{
+	name:   "libressl-3.3",
+	source: archiveSource("libressl-3.3.6", "https://cdn.openbsd.org/pub/OpenBSD/LibreSSL/libressl-3.3.6.tar.gz", "3f28849365e1190db2baf9014ff9686012c25b1ca6df8b3a085f789e24fe4b9a"),
+	build: func(b *builder, directory string, root string) error {
+		return steps(
+			execute("cmake", "-S", ".", "-B", "obj", "-DCMAKE_POLICY_VERSION_MINIMUM=3.5", "-DLIBRESSL_TESTS=OFF",
+				"-DENABLE_ASM=OFF", "-DOPENSSLDIR=/private/etc/ssl", "-DCMAKE_C_COMPILER="+b.cc, "-DCMAKE_C_FLAGS="+strings.Join(b.cflags, " ")),
+			execute("cmake", "--build", "obj", "--target", "openssl", "--parallel", b.jobs),
+			libreSSLLibrary("crypto", 46, libreSSLLegacyAliases...),
+			install("obj/apps/openssl/openssl", "usr/bin/openssl", 0o755),
+		)(b, directory, root)
+	},
+	ship: []string{"usr/lib/libcrypto.46.dylib", "usr/bin/openssl"},
 }
 
 func libreSSLLibrary(name string, major int, arguments ...string) recipe {

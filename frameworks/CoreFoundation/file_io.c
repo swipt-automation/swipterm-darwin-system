@@ -1,6 +1,7 @@
 #include "corefoundation.h"
 
 #include <errno.h>
+#include <objc/runtime.h>
 
 EXPORT void *CFBurstTrieCreateFromFile(CFStringRef path) {
     CFStringRef host = host_string(path, true);
@@ -22,13 +23,25 @@ EXPORT Boolean CFBurstTrieSerialize(void *trie, CFStringRef path, CFOptionFlags 
     return result;
 }
 
+static void *creation_begin(CFTypeRef file) {
+    char path[PATH_MAX];
+    bool known = file != nullptr && (CFGetTypeID(file) == CFURLGetTypeID()
+                                         ? CFURLGetFileSystemRepresentation(file, true, (UInt8 *)path, sizeof(path))
+                                         : CFStringGetFileSystemRepresentation(file, path, sizeof(path)));
+    return known ? swipterm_creation_begin(path) : nullptr;
+}
+
 EXPORT Boolean _CFPreferencesWriteDomainDictionaryToPath(CFDictionaryRef values, CFStringRef directory,
                                                          CFStringRef domain) {
     CFStringRef host = host_string(directory, true);
     if (host == nullptr) {
         return false;
     }
+    CFStringRef file = CFStringCreateWithFormat(nullptr, nullptr, CFSTR("%@/%@.plist"), host, domain);
+    void *creation = creation_begin(file);
     Boolean result = HOST(_CFPreferencesWriteDomainDictionaryToPath)(values, host, domain);
+    swipterm_creation_end(creation);
+    CFRelease(file);
     CFRelease(host);
     return result;
 }
@@ -81,8 +94,23 @@ EXPORT CFWriteStreamRef CFWriteStreamCreateWithFile(CFAllocatorRef allocator, CF
         return nullptr;
     }
     CFWriteStreamRef stream = HOST(CFWriteStreamCreateWithFile)(allocator, target);
+    CFStringRef path = CFURLCopyFileSystemPath(target, kCFURLPOSIXPathStyle);
+    if (stream != nullptr && path != nullptr) {
+        objc_setAssociatedObject((id)stream, sel_registerName(SWIPTERM_STREAM_PATH), (id)path, OBJC_ASSOCIATION_COPY);
+    }
+    if (path != nullptr) {
+        CFRelease(path);
+    }
     CFRelease(target);
     return stream;
+}
+
+EXPORT Boolean CFWriteStreamOpen(CFWriteStreamRef stream) {
+    void *creation =
+        creation_begin((CFTypeRef)objc_getAssociatedObject((id)stream, sel_registerName(SWIPTERM_STREAM_PATH)));
+    Boolean opened = HOST(CFWriteStreamOpen)(stream);
+    swipterm_creation_end(creation);
+    return opened;
 }
 
 #pragma clang diagnostic push
@@ -125,7 +153,9 @@ EXPORT Boolean CFURLWriteDataAndPropertiesToResource(CFURLRef url, CFDataRef dat
         }
         return false;
     }
+    void *creation = creation_begin(target);
     Boolean ok = HOST(CFURLWriteDataAndPropertiesToResource)(target, data, properties, error);
+    swipterm_creation_end(creation);
     CFRelease(target);
     return ok;
 }

@@ -182,7 +182,11 @@ func hardlinks(source string, targets ...string) recipe {
 	return func(b *builder, directory string, root string) error {
 		for _, target := range targets {
 			path := filepath.Join(root, target)
-			err := os.Remove(path)
+			err := os.MkdirAll(filepath.Dir(path), 0o755)
+			if err != nil {
+				return err
+			}
+			err = os.Remove(path)
 			if err != nil && !os.IsNotExist(err) {
 				return err
 			}

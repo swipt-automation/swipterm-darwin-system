@@ -4,13 +4,13 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-// The guest library is standalone. Component authentication and mounts are confined to the container.
+// Cryptexes of the container are directories that storaged mounts. storaged checks them against their build manifests
+// where macOS checks a manifest that Apple personalized for the machine.
 @interface SwiptermComponent : NSObject
 @property(copy) NSString *directory;
 @property(copy) NSString *variant;
-@property(copy) NSString *installation;
 @property(copy) NSString *mount;
-@property BOOL authenticated;
+@property(copy) NSData *digest;
 @end
 
 @implementation SwiptermComponent
@@ -61,7 +61,6 @@ static id component_request(SwiptermComponent *component, NSString *operation, B
     NSMutableDictionary *request = [@{@"operation" : operation, @"force" : @(force)} mutableCopy];
     request[@"directory"] = component.directory;
     request[@"variant"] = component.variant;
-    request[@"installation"] = component.installation;
     return storage_request(request, nil, error);
 }
 
@@ -71,15 +70,12 @@ SWIPTERM_EXPORT int cryptex_bundle_copy_cryptex_for_chip(NSString *bundle, const
         return EINVAL;
     }
 
-    // IMG4's chip instance starts with the structure version and the family object.
+    // Every version of img4_chip_instance_t starts with these fields.
     const struct {
         uint16_t version;
         const void *family;
     } *instance = chip;
 
-    if (instance->version != 6) {
-        return ENOTSUP;
-    }
     static const void *generic;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -95,8 +91,7 @@ SWIPTERM_EXPORT int cryptex_bundle_copy_cryptex_for_chip(NSString *bundle, const
     component.directory = bundle;
     component.variant = variant ? @(variant) : nil;
     NSError *error = nil;
-    component.installation = component_request(component, @"component.resolve", NO, &error);
-    if (!component.installation) {
+    if (!component_request(component, @"component.resolve", NO, &error)) {
         return (int)error.code ?: EIO;
     }
     *result = component;
@@ -105,9 +100,10 @@ SWIPTERM_EXPORT int cryptex_bundle_copy_cryptex_for_chip(NSString *bundle, const
 
 static bool failure(NSError **error, NSError *cause) {
     if (error) {
-        *error = [NSError errorWithDomain:@"com.apple.security.cryptex"
-                                     code:5
-                                 userInfo:cause ? @{NSUnderlyingErrorKey : cause} : nil];
+        NSMutableDictionary *info = [NSMutableDictionary dictionary];
+        info[NSUnderlyingErrorKey] = cause;
+        info[NSLocalizedDescriptionKey] = cause.localizedDescription;
+        *error = [NSError errorWithDomain:@"com.apple.security.cryptex" code:5 userInfo:info];
     }
     return false;
 }
@@ -115,61 +111,49 @@ static bool failure(NSError **error, NSError *cause) {
 SWIPTERM_EXPORT bool cryptex_personalize2(SwiptermComponent *component, SwiptermComponentAttributes *attributes,
                                           const void *options, const void *context, NSError **error,
                                           dispatch_queue_t queue, void (^completion)(NSError *, id)) {
-    if (!component || !completion || context || options || attributes.mountFlags || attributes.authentication ||
-        attributes.personalizationFlags) {
-        return failure(error, [NSError errorWithDomain:NSPOSIXErrorDomain code:ENOTSUP userInfo:nil]);
-    }
-    NSError *cause = nil;
-    NSString *identifier = component_request(component, @"component.authenticate", NO, &cause);
-    if (![identifier isEqual:component.installation]) {
-        return failure(error, cause);
-    }
-    component.authenticated = YES;
-    dispatch_async(queue ?: dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{ completion(nil, component); });
+    (void)attributes;
+    (void)options;
+    (void)context;
+    (void)error;
+    dispatch_async(queue ?: dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+        NSError *cause = nil;
+        component.digest = component_request(component, @"component.authenticate", NO, &cause);
+        if (component.digest) {
+            completion(nil, component);
+        } else {
+            failure(&cause, cause);
+            completion(cause, nil);
+        }
+    });
     return true;
 }
 
-// This is a reference to a container installation, not a personalized manifest. The controller independently
-// checks its protected installation record again on mount.
-static NSData *reference(SwiptermComponent *component) {
-    NSString *value = [@"Swipterm installation " stringByAppendingString:component.installation];
-    return [value dataUsingEncoding:NSUTF8StringEncoding];
-}
-
 SWIPTERM_EXPORT int cryptex_fcopy_personalized_manifest(SwiptermComponent *component, int fd) {
-    if (!component.authenticated) {
+    if (!component.digest) {
         return EAUTH;
     }
-    NSData *data = reference(component);
-    ssize_t n = write(fd, data.bytes, data.length);
-    return n < 0 ? errno : (size_t)n == data.length ? 0 : EIO;
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:@{@"SwiptermComponent" : component.digest}
+                                                              format:NSPropertyListXMLFormat_v1_0
+                                                             options:0
+                                                               error:NULL];
+    ssize_t count = write(fd, data.bytes, data.length);
+    return count < 0 ? errno : (size_t)count == data.length ? 0 : EIO;
 }
 
 SWIPTERM_EXPORT int cryptex_attach_personalized_manifest(SwiptermComponent *component, int fd) {
-    uint8_t bytes[128];
-    ssize_t n = read(fd, bytes, sizeof(bytes));
-    if (n < 0) {
-        return errno;
-    }
-    NSData *data = reference(component);
-    if ((size_t)n != data.length || memcmp(bytes, data.bytes, data.length)) {
-        return EAUTH;
-    }
-    component.authenticated = YES;
-    return 0;
+    (void)component;
+    char byte;
+    ssize_t count = pread(fd, &byte, sizeof(byte), 0);
+    return count < 0 ? errno : count ? 0 : EINVAL;
 }
 
 SWIPTERM_EXPORT bool cryptex_mount(SwiptermComponent *component, SwiptermComponentAttributes *attributes,
                                    const char **path, NSError **error) {
-    if (attributes.authentication || attributes.personalizationFlags || attributes.mountFlags) {
-        return failure(error, [NSError errorWithDomain:NSPOSIXErrorDomain code:ENOTSUP userInfo:nil]);
-    }
-    if (!component.authenticated) {
-        return failure(error, [NSError errorWithDomain:NSPOSIXErrorDomain code:EAUTH userInfo:nil]);
-    }
-    component.mount = component_request(component, @"component.mount", NO, error);
+    (void)attributes;
+    NSError *cause = nil;
+    component.mount = component_request(component, @"component.mount", NO, &cause);
     if (!component.mount) {
-        return false;
+        return failure(error, cause);
     }
     if (path) {
         *path = component.mount.fileSystemRepresentation;
@@ -179,8 +163,22 @@ SWIPTERM_EXPORT bool cryptex_mount(SwiptermComponent *component, SwiptermCompone
 
 SWIPTERM_EXPORT bool cryptex_unmount(SwiptermComponent *component, SwiptermComponentAttributes *attributes,
                                      NSError **error) {
-    if (attributes.authentication || attributes.personalizationFlags || (attributes.mountFlags & ~UINT64_C(1))) {
-        return failure(error, [NSError errorWithDomain:NSPOSIXErrorDomain code:ENOTSUP userInfo:nil]);
+    NSError *cause = nil;
+    BOOL force = attributes.mountFlags & 1;
+    return component_request(component, @"component.unmount", force, &cause) != nil || failure(error, cause);
+}
+
+SWIPTERM_EXPORT id collation_create(void) NS_RETURNS_RETAINED {
+    return storage_request(@{@"operation" : @"images"}, nil, NULL);
+}
+
+SWIPTERM_EXPORT void collation_foreach(NSArray *images, BOOL (^body)(int64_t index, const char *bundle,
+                                                                     const char *version, const char *mount)) {
+    int64_t index = 0;
+    for (NSDictionary *image in images) {
+        NSString *bundle = image[@"bundle"], *version = image[@"version"], *mount = image[@"mount"];
+        if (bundle && mount && !body(index++, bundle.UTF8String, version.UTF8String, mount.fileSystemRepresentation)) {
+            return;
+        }
     }
-    return component_request(component, @"component.unmount", attributes.mountFlags == 1, error) != nil;
 }

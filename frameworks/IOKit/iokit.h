@@ -7,6 +7,7 @@
 #include <IOKit/IOKitLib.h>
 #include <IOKit/IOMessage.h>
 #include <IOKit/OSMessageNotification.h>
+#include <IOKit/pwr_mgt/IOPMLib.h>
 #include <IOKit/usb/IOUSBLib.h>
 #include <dlfcn.h>
 #include <pthread.h>

@@ -29,6 +29,8 @@ NSString *digestString(NSData *data);
 NSArray *keychains(CFTypeRef refs);
 NSString *keychainPath(SecKeychainRef ref);
 OSStatus keychainRead(NSString *path, bool write, OSStatus (^body)(NSMutableDictionary *db));
+// While a keychain is locked, records of keys and passwords have no data.
+OSStatus keychainBrowse(NSString *path, OSStatus (^body)(NSDictionary *items));
 void keychainEvent(SecKeychainEvent event, NSString *path, NSDictionary *item);
 NSData *readPassword(const char *prompt);
 NSDictionary *itemAttributes(SecKeychainAttributeList const *list);
@@ -36,6 +38,7 @@ OSStatus itemInsert(NSMutableDictionary *db, NSString *path, SecItemClass type, 
                     id acl, NSDictionary **result);
 OSStatus itemAdd(NSString *path, SecItemClass type, NSDictionary *attrs, NSData *data, id acl, NSDictionary **result);
 OSStatus itemSearch(CFTypeRef refs, SecItemClass type, NSDictionary *attrs, NSMutableArray *results);
+NSDictionary *itemReference(id value);
 OSStatus itemRead(id ref, bool write, OSStatus (^body)(NSMutableDictionary *item));
 id itemObject(NSDictionary *record);
 id itemAccess(NSString *label, NSArray *apps);
@@ -44,3 +47,7 @@ NSData *certificateData(SecCertificateRef cert);
 SecCertificateRef certificateFromData(NSData *data) CF_RETURNS_RETAINED;
 OSStatus addSecurityObject(NSString *path, id object, id access, NSDictionary **result);
 NSString *guestExecutable(pid_t pid);
+bool userTrustSettingsEnabled(void);
+// Host(name) is the implementation of iOS for a function that this library replaces.
+void *hostSymbol(const char *name);
+#define Host(name) ((typeof(&name))hostSymbol(#name))

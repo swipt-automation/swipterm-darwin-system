@@ -22,30 +22,6 @@
 @end
 
 SWIPTERM_EXPORT
-@interface NSGraphicsContext : NSObject
-@property(nonatomic, readonly) CGContextRef CGContext;
-@property(nonatomic, readonly, getter=isFlipped) BOOL flipped;
-@end
-
-@implementation NSGraphicsContext
-
-+ (instancetype)graphicsContextWithCGContext:(CGContextRef)context flipped:(BOOL)flipped {
-    if (!context) {
-        return nil;
-    }
-    NSGraphicsContext *result = [self new];
-    result->_CGContext = CGContextRetain(context);
-    result->_flipped = flipped;
-    return result;
-}
-
-- (void)dealloc {
-    CGContextRelease(_CGContext);
-}
-
-@end
-
-SWIPTERM_EXPORT
 @interface NSImageRep : NSObject
 @property(nonatomic) CGSize size;
 @property(nonatomic) NSInteger pixelsWide;
@@ -163,12 +139,6 @@ SWIPTERM_EXPORT
 
 @end
 
-SWIPTERM_EXPORT
-@interface NSImage : NSObject <NSCopying, NSSecureCoding>
-@property(nonatomic) CGSize size;
-@property(nonatomic, readonly, copy) NSString *name;
-@end
-
 @implementation NSImage {
     NSMutableArray *_representations;
 }
@@ -198,6 +168,16 @@ SWIPTERM_EXPORT
         [_representations addObjectsFromArray:reps];
     }
     return self;
+}
+
+- (instancetype)initWithContentsOfURL:(NSURL *)url {
+    NSData *data = [NSData dataWithContentsOfURL:url];
+    return data ? [self initWithData:data] : nil;
+}
+
+- (instancetype)initWithContentsOfFile:(NSString *)path {
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    return data ? [self initWithData:data] : nil;
 }
 
 - (id)copyWithZone:(NSZone *)zone {

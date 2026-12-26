@@ -5,10 +5,7 @@
 - (id)initWithAssetId:(NSString *)identifier forAssetType:(NSString *)type attributes:(NSDictionary *)attributes;
 - (NSString *)assetType;
 - (NSString *)assetId;
-- (NSDictionary *)additionalServerParams;
-- (NSString *)sourceDirectory;
 - (NSDictionary *)encodeAsPlist;
-- (BOOL)disableUI;
 - (void)setTotalWritten:(int64_t)written;
 - (void)setTotalExpected:(int64_t)expected;
 - (void)setExpectedTimeRemaining:(double)remaining;
@@ -28,46 +25,70 @@ static void complete(Completion callback, NSString *operation, NSInteger result,
     callback(result, error);
 }
 
-static NSError *download_options(NSObject *options, NSMutableDictionary *request, BOOL catalog) {
-    Class type = objc_lookUpClass("MADownloadOptions");
-    NSObject *defaults = [type new];
-    if (!options) {
-        options = defaults;
+static NSDictionary *encoded_options(NSObject *options) {
+    return [options ?: [objc_lookUpClass("MADownloadOptions") new] encodeAsPlist];
+}
+
+// Where this process gets the catalog of a type from, by type. A type without its own values has those of "".
+static NSMutableDictionary<NSString *, NSMutableDictionary *> *servers(void) {
+    static NSMutableDictionary *servers;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ servers = [NSMutableDictionary dictionary]; });
+    return servers;
+}
+
+static id server_value(NSString *type, NSString *key) {
+    NSMutableDictionary *all = servers();
+    @synchronized(all) {
+        return all[type ?: @""][key] ?: all[@""][key];
     }
-    if (![options isKindOfClass:type]) {
-        return [NSError errorWithDomain:NSPOSIXErrorDomain code:EINVAL userInfo:nil];
+}
+
+static NSInteger set_server_value(NSString *type, NSString *key, id value) {
+    NSMutableDictionary *all = servers();
+    @synchronized(all) {
+        NSMutableDictionary *values = all[type ?: @""] ?: [NSMutableDictionary dictionary];
+        values[key] = value;
+        all[type ?: @""] = values;
     }
-    NSDictionary *server = [options additionalServerParams];
-    NSMutableDictionary *values = [[options encodeAsPlist] mutableCopy];
-    NSMutableDictionary *standard = [[defaults encodeAsPlist] mutableCopy];
-    if (!values || !standard) {
-        return [NSError errorWithDomain:NSPOSIXErrorDomain code:EINVAL userInfo:nil];
-    }
-    if (catalog && [server[@"RequestedBuild"] isKindOfClass:NSString.class]) {
-        request[@"build"] = server[@"RequestedBuild"];
-    }
-    if (server.count != (request[@"build"] ? 1u : 0u) || [options sourceDirectory] ||
-        [options disableUI] != [defaults disableUI]) {
-        return [NSError errorWithDomain:NSPOSIXErrorDomain code:ENOTSUP userInfo:nil];
-    }
-    [values removeObjectForKey:@"AdditionalServerParams"];
-    NSMutableDictionary *network = [NSMutableDictionary dictionary];
-    for (NSString *key in @[
-             @"allowsCellularAccess", @"allowsExpensive", @"allowsConstrained", @"timeoutIntervalForResource",
-             @"discretionary"
-         ]) {
-        network[key] = values[key];
-        [values removeObjectForKey:key];
-        [standard removeObjectForKey:key];
-    }
-    if (![values isEqual:standard]) {
-        return [NSError errorWithDomain:NSPOSIXErrorDomain code:ENOTSUP userInfo:nil];
-    }
-    if ([network[@"timeoutIntervalForResource"] longLongValue] < -1) {
-        return [NSError errorWithDomain:NSPOSIXErrorDomain code:EINVAL userInfo:nil];
-    }
-    request[@"network"] = network;
-    return nil;
+    return 0;
+}
+
+SWIPTERM_EXPORT NSInteger MASetPallasEnabled(NSString *type, BOOL enabled) {
+    return set_server_value(type, @"enabled", @(enabled));
+}
+
+SWIPTERM_EXPORT BOOL MAGetPallasEnabled(NSString *type) {
+    return [server_value(type, @"enabled") ?: @YES boolValue];
+}
+
+SWIPTERM_EXPORT NSInteger MASetPallasAudienceForType(NSString *audience, NSString *type) {
+    return set_server_value(type, @"audience", audience);
+}
+
+SWIPTERM_EXPORT NSInteger MASetPallasAudience(NSString *audience) {
+    return set_server_value(nil, @"audience", audience);
+}
+
+SWIPTERM_EXPORT NSString *MAGetPallasAudience(NSString *type) {
+    return server_value(type, @"audience");
+}
+
+SWIPTERM_EXPORT NSInteger MASetPallasUrlForType(NSURL *url, NSString *type) {
+    return set_server_value(type, @"server", url.absoluteString);
+}
+
+SWIPTERM_EXPORT NSInteger MASetPallasUrl(NSURL *url) {
+    return set_server_value(nil, @"server", url.absoluteString);
+}
+
+SWIPTERM_EXPORT NSURL *MAGetPallasUrlForType(NSString *type) {
+    NSString *server = server_value(type, @"server");
+    return server ? [NSURL URLWithString:server] : nil;
+}
+
+SWIPTERM_EXPORT NSURL *MAGetPallasUrl(void) {
+    return MAGetPallasUrlForType(nil);
 }
 
 static NSDictionary *query(NSString *type, BOOL installed, NSError **error) {
@@ -84,16 +105,28 @@ static NSDictionary *query(NSString *type, BOOL installed, NSError **error) {
 @implementation SwiptermAsset
 
 + (void)startCatalogDownload:(NSString *)type options:(id)options completionWithError:(Completion)callback {
-    NSMutableDictionary *request = [@{@"operation" : @"asset.catalog", @"type" : type} mutableCopy];
+    NSMutableDictionary *request =
+        [@{@"operation" : @"asset.catalog", @"type" : type, @"options" : encoded_options(options)} mutableCopy];
+    request[@"audience"] = server_value(type, @"audience");
+    request[@"server"] = server_value(type, @"server");
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        NSError *error = download_options(options, request, YES);
-        if (error) {
-            complete(callback, @"Download", 22, error);
-            return;
-        }
+        NSError *error = nil;
         NSNumber *result = storage_request(request, nil, &error);
         complete(callback, @"Download", result ? result.integerValue : 1, error);
     });
+}
+
++ (void)startCatalogDownload:(NSString *)type options:(id)options then:(void (^)(NSInteger))callback {
+    [self startCatalogDownload:type
+                       options:options
+           completionWithError:^(NSInteger result, NSError *error) {
+               (void)error;
+               callback(result);
+           }];
+}
+
++ (void)startCatalogDownload:(NSString *)type then:(void (^)(NSInteger))callback {
+    [self startCatalogDownload:type options:nil then:callback];
 }
 
 - (instancetype)initWithIdentifier:(NSString *)identifier record:(NSDictionary *)record {
@@ -191,15 +224,30 @@ static NSDictionary *query(NSString *type, BOOL installed, NSError **error) {
     });
 }
 
+- (void)purge:(void (^)(NSInteger))callback {
+    [self purgeWithError:^(NSInteger result, NSError *error) {
+        (void)error;
+        callback(result);
+    }];
+}
+
+- (void)startDownload:(id)options then:(void (^)(NSInteger))callback {
+    [self startDownload:options
+        completionWithError:^(NSInteger result, NSError *error) {
+            (void)error;
+            callback(result);
+        }];
+}
+
 - (void)startDownload:(id)options completionWithError:(Completion)callback {
+    NSDictionary *request = @{
+        @"operation" : @"asset.download",
+        @"type" : self.assetType,
+        @"id" : self.assetId,
+        @"options" : encoded_options(options)
+    };
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        NSMutableDictionary *request =
-            [@{@"operation" : @"asset.download", @"type" : self.assetType, @"id" : self.assetId} mutableCopy];
-        NSError *error = download_options(options, request, NO);
-        if (error) {
-            complete(callback, @"Download", 22, error);
-            return;
-        }
+        NSError *error = nil;
         NSTimeInterval start = NSDate.timeIntervalSinceReferenceDate;
         NSNumber *result = storage_request(
             request,
@@ -228,7 +276,7 @@ static NSDictionary *query(NSString *type, BOOL installed, NSError **error) {
 @interface SwiptermAssetQuery : NSObject
 @property(copy) NSString *assetType;
 @property(copy) NSArray *results;
-@property(strong) NSMutableDictionary *filters;
+@property(strong) NSMutableDictionary<NSString *, NSArray *> *filters;
 @property NSInteger returnTypes;
 @end
 
@@ -247,12 +295,17 @@ static NSDictionary *query(NSString *type, BOOL installed, NSError **error) {
 }
 
 - (NSInteger)addKeyValuePair:(NSString *)key with:(id)value {
-    _filters[key] = value;
+    _filters[key] = @[ value ];
+    return 0;
+}
+
+- (NSInteger)addKeyValueArray:(NSString *)key with:(NSArray *)values {
+    _filters[key] = values;
     return 0;
 }
 
 - (NSInteger)addKeyValueNull:(NSString *)key {
-    _filters[key] = NSNull.null;
+    _filters[key] = @[ NSNull.null ];
     return 0;
 }
 
@@ -266,7 +319,7 @@ static NSDictionary *query(NSString *type, BOOL installed, NSError **error) {
         NSDictionary *record = records[identifier];
         BOOL matches = YES;
         for (NSString *key in _filters) {
-            if (![(record[@"attributes"][key] ?: NSNull.null) isEqual:_filters[key]]) {
+            if (![_filters[key] containsObject:record[@"attributes"][key] ?: NSNull.null]) {
                 matches = NO;
                 break;
             }
@@ -277,6 +330,13 @@ static NSDictionary *query(NSString *type, BOOL installed, NSError **error) {
     }
     self.results = assets;
     return 0;
+}
+
+- (void)queryMetaData:(void (^)(NSInteger))callback {
+    [self queryMetaDataWithError:^(NSInteger result, NSError *error) {
+        (void)error;
+        callback(result);
+    }];
 }
 
 - (void)queryMetaDataWithError:(Completion)callback {

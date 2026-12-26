@@ -1,16 +1,16 @@
 #include "payload.h"
 
-#include <Block.h>
 #include <compression.h>
 #include <dispatch/dispatch.h>
 #include <libkern/OSByteOrder.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/param.h>
 
 enum { BATCH_BLOCKS = 4, PLAIN_BLOCK = 1 << 20, BLOCK_LIMIT = 16 << 20 };
 
-static const char magic[4] = {'p', 'b', 'z', 'x'};
+static const char magic[3] = {'p', 'b', 'z'};
 
 typedef struct {
     uint64_t size;
@@ -28,16 +28,47 @@ typedef struct {
 
 // Blocks decompress independently. While the caller uses those of one batch, the other batch is read and decompressed.
 struct payload {
-    payload_reader read;
+    xar_stream stream;
     uint64_t rest;
     uint64_t capacity;
-    bool compressed;
-    char start[sizeof(magic)];
+    // Unset for a payload that is not divided into blocks.
+    compression_algorithm algorithm;
+    char start[4];
     size_t start_pending;
     batch batches[2];
     unsigned current;
     dispatch_group_t loading;
 };
+
+xar_file_t archive_find(xar_t archive, const char *path) {
+    xar_iter_t iterator = xar_iter_new();
+    xar_file_t file;
+    for (file = xar_file_first(archive, iterator); file; file = xar_file_next(iterator)) {
+        char *candidate = xar_get_path(file);
+        bool found = strcmp(candidate, path) == 0;
+        free(candidate);
+        if (found) {
+            break;
+        }
+    }
+    xar_iter_free(iterator);
+    return file;
+}
+
+static compression_algorithm block_algorithm(char format) {
+    switch (format) {
+    case 'x':
+        return COMPRESSION_LZMA;
+    case 'e':
+        return COMPRESSION_LZFSE;
+    case 'b':
+        return COMPRESSION_LZBITMAP;
+    case 'm':
+        return COMPRESSION_LZRAVEN;
+    default:
+        return 0;
+    }
+}
 
 static bool payload_read(payload *payload, void *bytes, size_t size) {
     if (size > payload->rest) {
@@ -47,7 +78,14 @@ static bool payload_read(payload *payload, void *bytes, size_t size) {
     size_t pending = MIN(size, payload->start_pending);
     memcpy(bytes, payload->start + sizeof(payload->start) - payload->start_pending, pending);
     payload->start_pending -= pending;
-    return payload->read((uint8_t *)bytes + pending, size - pending);
+    payload->stream.next_out = (char *)bytes + pending;
+    payload->stream.avail_out = (unsigned int)(size - pending);
+    while (payload->stream.avail_out > 0) {
+        if (xar_extract_tostream(&payload->stream) != XAR_STREAM_OK) {
+            return false;
+        }
+    }
+    return true;
 }
 
 static bool payload_read_number(payload *payload, uint64_t *number) {
@@ -57,7 +95,7 @@ static bool payload_read_number(payload *payload, uint64_t *number) {
 }
 
 static bool block_read(payload *payload, block *block) {
-    if (!payload->compressed) {
+    if (!payload->algorithm) {
         block->size = block->stored = MIN(payload->rest, payload->capacity);
     } else if (!payload_read_number(payload, &block->size) || !payload_read_number(payload, &block->stored) ||
                block->stored == 0 || block->stored > block->size || block->size > payload->capacity) {
@@ -79,7 +117,7 @@ static bool batch_load(payload *payload, batch *batch) {
         block *block = &batch->blocks[index];
         if (block->stored < block->size &&
             compression_decode_buffer(block->unpacked, block->size + 1, block->packed, block->stored, nullptr,
-                                      COMPRESSION_LZMA) != block->size) {
+                                      payload->algorithm) != block->size) {
             damaged = true;
         }
     });
@@ -92,15 +130,24 @@ static void payload_load(payload *payload) {
                          ^{ batch->damaged = !batch_load(payload, batch); });
 }
 
-payload *payload_open(uint64_t length, payload_reader read) {
+payload *payload_open(xar_t archive, xar_file_t file) {
+    const char *checksum, *size;
+    if (xar_prop_get(file, "data/archived-checksum", &checksum) != 0 || checksum == nullptr ||
+        xar_prop_get(file, "data/size", &size) != 0 || size == nullptr) {
+        return nullptr;
+    }
     payload *payload = calloc(1, sizeof(*payload));
-    payload->read = Block_copy(read);
-    payload->rest = length;
+    if (xar_extract_tostream_init(archive, file, &payload->stream) != XAR_STREAM_OK) {
+        free(payload);
+        return nullptr;
+    }
+    payload->rest = strtoull(size, nullptr, 10);
     payload->loading = dispatch_group_create();
     bool valid = payload_read(payload, payload->start, sizeof(payload->start));
-    payload->compressed = valid && memcmp(payload->start, magic, sizeof(magic)) == 0;
-    if (payload->compressed) {
-        valid = payload_read_number(payload, &payload->capacity) && payload->capacity <= BLOCK_LIMIT;
+    if (valid && memcmp(payload->start, magic, sizeof(magic)) == 0) {
+        payload->algorithm = block_algorithm(payload->start[sizeof(magic)]);
+        valid =
+            payload->algorithm && payload_read_number(payload, &payload->capacity) && payload->capacity <= BLOCK_LIMIT;
     } else {
         payload->capacity = PLAIN_BLOCK;
         payload->start_pending = sizeof(payload->start);
@@ -113,10 +160,17 @@ payload *payload_open(uint64_t length, payload_reader read) {
     for (size_t index = 0; index < 2 * BATCH_BLOCKS; ++index) {
         block *block = &payload->batches[index / BATCH_BLOCKS].blocks[index % BATCH_BLOCKS];
         block->packed = malloc(payload->capacity);
-        block->unpacked = payload->compressed ? malloc(payload->capacity + 1) : nullptr;
+        block->unpacked = payload->algorithm ? malloc(payload->capacity + 1) : nullptr;
     }
     payload_load(payload);
     return payload;
+}
+
+payload_encoding payload_format(const payload *payload) {
+    static const char gzip[2] = {0x1f, (char)0x8b};
+    return payload->algorithm                                ? ENCODING_LZMA
+           : memcmp(payload->start, gzip, sizeof(gzip)) == 0 ? ENCODING_GZIP
+                                                             : ENCODING_NONE;
 }
 
 ssize_t payload_next(payload *payload, const void **bytes) {
@@ -138,7 +192,7 @@ ssize_t payload_next(payload *payload, const void **bytes) {
     return (ssize_t)block->size;
 }
 
-void payload_close(payload *payload) {
+bool payload_close(payload *payload) {
     dispatch_group_wait(payload->loading, DISPATCH_TIME_FOREVER);
     dispatch_release(payload->loading);
     for (size_t index = 0; index < 2 * BATCH_BLOCKS; ++index) {
@@ -146,6 +200,7 @@ void payload_close(payload *payload) {
         free(block->packed);
         free(block->unpacked);
     }
-    Block_release(payload->read);
+    bool intact = xar_extract_tostream_end(&payload->stream) == XAR_STREAM_OK;
     free(payload);
+    return intact;
 }

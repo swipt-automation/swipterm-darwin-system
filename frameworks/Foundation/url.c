@@ -1,13 +1,12 @@
 // Guest imports of Swift URL (Foundation). Like the NSURLs of guests (paths.m), their URLs hold host
 // paths: Foundation reads and writes the files they name in host code, while guests build them from guest paths and
 // read guest paths back. URLs that Foundation builds from guest strings itself (decoding them, say) hold guest paths,
-// which the file entries of Data and String translate.
+// which the methods of NSURL and the file methods of guests translate.
 //
 // Guests reach these entries whether they import them from Foundation.framework or from libswiftFoundation, whose
 // library here re-exports this one. The host has them in either, by its release.
 #include <CoreFoundation/CoreFoundation.h>
 #include <dlfcn.h>
-#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,16 +27,6 @@ typedef struct {
 #define SELF __attribute__((swift_context))
 #define ERROR __attribute__((swift_error_result))
 
-typedef struct {
-    uintptr_t first;
-    uintptr_t second;
-} swift_pair;
-
-// Room for a URL value, which is two words in Foundation.
-typedef struct {
-    uintptr_t words[4];
-} url_storage;
-
 typedef SWIFT CFStringRef (*string_to_cf_function)(swift_string string);
 typedef SWIFT swift_string (*string_from_cf_function)(CFStringRef string);
 typedef SWIFT void (*url_from_path_function)(void *url RESULT, swift_string path);
@@ -55,11 +44,6 @@ typedef SWIFT void (*with_representation_function)(void *result RESULT, represen
 typedef SWIFT swift_string (*url_path_function)(const void *url SELF);
 typedef SWIFT swift_string (*url_encoded_path_function)(bool encoded, const void *url SELF);
 typedef SWIFT bool (*url_is_file_function)(const void *url SELF);
-typedef SWIFT const void *(*metadata_accessor_function)(uintptr_t request);
-typedef SWIFT void (*value_destroy_function)(void *value, const void *metadata);
-// Entries that take a URL first, then words, and throw.
-typedef SWIFT swift_pair (*url_entry_function)(const void *url, uintptr_t a1, uintptr_t a2, uintptr_t a3,
-                                               void *context SELF, void **error ERROR);
 
 static struct {
     string_to_cf_function string_to_cf;
@@ -78,7 +62,6 @@ static struct {
     url_path_function resource_path;
     url_path_function canonical_path;
     url_is_file_function is_file;
-    const void *url_metadata;
 } swift;
 
 static pthread_once_t swift_once = PTHREAD_ONCE_INIT;
@@ -129,13 +112,6 @@ static void swift_load(void) {
     swift.resource_path = host_entry("$s10Foundation17URLResourceValuesV4pathSSSgvg");
     swift.canonical_path = host_entry("$s10Foundation17URLResourceValuesV13canonicalPathSSSgvg");
     swift.is_file = host_symbol("$s10Foundation3URLV06isFileB0Sbvg");
-    metadata_accessor_function url_metadata = host_symbol("$s10Foundation3URLVMa");
-    if (url_metadata != nullptr) {
-        const void *metadata = url_metadata(0);
-        // The value witnesses precede the metadata; their size is the ninth word.
-        const uintptr_t *witnesses = ((const uintptr_t *const *)metadata)[-1];
-        swift.url_metadata = witnesses[8] <= sizeof(url_storage) ? metadata : nullptr;
-    }
 }
 
 static void swift_ensure(void) {
@@ -156,30 +132,18 @@ static swift_string string_from_c(const char *string) {
     return result;
 }
 
-static bool translate_path(swift_string path, bool relative, bool follow, swift_string *host, bool *changed) {
-    *changed = false;
-    char guest[PATH_MAX], translated[PATH_MAX];
-    if (!string_to_c(path, guest, sizeof(guest))) {
-        errno = ENAMETOOLONG;
-        return false;
-    }
-    if (!relative && guest[0] != '/') {
-        return true;
-    }
-    const char *value = host_cpath(guest, follow, translated);
-    if (value == nullptr) {
-        return false;
-    }
-    if (strcmp(guest, value) != 0) {
-        *host = string_from_c(value);
-        *changed = true;
-    }
-    return true;
-}
-
+// Sets `host` to a new string and returns true when the host path differs.
 static bool host_string(swift_string path, bool relative, swift_string *host) {
-    bool changed = false;
-    return translate_path(path, relative, false, host, &changed) && changed;
+    char guest[PATH_MAX], translated[PATH_MAX];
+    if (!string_to_c(path, guest, sizeof(guest)) || (!relative && guest[0] != '/')) {
+        return false;
+    }
+    const char *value = host_cpath(guest, false, translated);
+    if (value == nullptr || strcmp(guest, value) == 0) {
+        return false;
+    }
+    *host = string_from_c(value);
+    return true;
 }
 
 // The guest path of the host path in `path`, which it consumes.
@@ -421,61 +385,6 @@ typedef SWIFT swift_string (*url_string_function)(const void *url SELF);
     }
 
 STRING_ENTRY("$s10Foundation3URLV14absoluteStringSSvg", url_absolute_string)
+STRING_ENTRY("$s10Foundation3URLV14relativeStringSSvg", url_relative_string)
 STRING_ENTRY("$s10Foundation3URLV11descriptionSSvg", url_description)
 STRING_ENTRY("$s10Foundation3URLV16debugDescriptionSSvg", url_debug_description)
-
-// MARK: - Files
-
-static const void *host_url(const void *url, bool follow, url_storage *storage) {
-    if (swift.url_metadata == nullptr || !swift.is_file(url)) {
-        return url;
-    }
-    swift_string path = guest_string(swift.path(url));
-    swift_string host;
-    bool changed = false;
-    bool ok = translate_path(path, false, follow, &host, &changed);
-    swift.string_release(path.object);
-    if (!ok) {
-        return nullptr;
-    }
-    if (!changed) {
-        return url;
-    }
-    swift.from_path(storage, host);
-    swift.string_release(host.object);
-    return storage;
-}
-
-static void host_url_release(const void *url, url_storage *storage) {
-    if (url == storage) {
-        const uintptr_t *witnesses = ((const uintptr_t *const *)swift.url_metadata)[-1];
-        ((value_destroy_function)witnesses[1])(storage, swift.url_metadata);
-    }
-}
-
-#define URL_ENTRY(symbol, entry, follow)                                                                               \
-    EXPORT SWIFT swift_pair entry(const void *url, uintptr_t a1, uintptr_t a2, uintptr_t a3, void *context SELF,       \
-                                  void **error ERROR) __asm__("_" symbol);                                             \
-    SWIFT swift_pair entry(const void *url, uintptr_t a1, uintptr_t a2, uintptr_t a3, void *context SELF,              \
-                           void **error ERROR) {                                                                       \
-        static url_entry_function original;                                                                            \
-        swift_ensure();                                                                                                \
-        if (original == nullptr) {                                                                                     \
-            original = (url_entry_function)host_entry(symbol);                                                         \
-        }                                                                                                              \
-        url_storage storage;                                                                                           \
-        const void *host = host_url(url, follow, &storage);                                                            \
-        if (host == nullptr) {                                                                                         \
-            *error = (void *)CFErrorCreate(nullptr, kCFErrorDomainPOSIX, errno, nullptr);                              \
-            return (swift_pair){};                                                                                     \
-        }                                                                                                              \
-        swift_pair result = original(host, a1, a2, a3, context, error);                                                \
-        host_url_release(host, &storage);                                                                              \
-        return result;                                                                                                 \
-    }
-
-URL_ENTRY("$s10Foundation4DataV10contentsOf7optionsAcA3URLVh_So20NSDataReadingOptionsVtKcfC", data_read, true)
-URL_ENTRY("$s10Foundation4DataV5write2to7optionsyAA3URLV_So20NSDataWritingOptionsVtKF", data_write, (a1 & 1) == 0)
-URL_ENTRY("$sSS10FoundationE10contentsOfSSAA3URLVh_tKcfC", string_read, true)
-URL_ENTRY("$sSS10FoundationE10contentsOf8encodingSSAA3URLVh_SSAAE8EncodingVtKcfC", string_read_encoding, true)
-URL_ENTRY("$sSS10FoundationE10contentsOf12usedEncodingSSAA3URLVh_SSAAE0E0VztKcfC", string_read_used_encoding, true)

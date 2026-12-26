@@ -17,24 +17,25 @@ typedef struct {
     bool lightweight;
 } display_options;
 
-@interface RequirementPlan : NSObject
-@property(nonatomic, strong) id input;
-@property(nonatomic, strong) NSData *blob;
-@property(nonatomic) size_t reserve;
-@property(nonatomic) bool preserve;
-@end
+typedef struct {
+    SecCSFlags flags;
+    SecRequirementRef requirement;
+    int verbose;
+    bool numeric;
+} verify_options;
+
+typedef struct {
+    bool sign;
+    bool force;
+    bool detached;
+    int verbose;
+} signing_options;
 
 extern const char *const digest_names[];
+[[noreturn]] void fatal(const char *format, ...) __attribute__((format(printf, 1, 2)));
 NSString *hex_string(NSData *data);
 NSData *encode_constraint(NSDictionary *requirements, int category);
 OSStatus display(SecStaticCodeRef code, const display_options *options);
-OSStatus check_other_architectures(NSDictionary *info, const char *path, OSStatus (^check)(SecStaticCodeRef));
-OSStatus verify_trust(CFArrayRef certificates, CFDateRef timestamp, SecCSFlags flags, uint32_t signatureFlags,
-                      CFStringRef teamID);
-OSStatus verify_code(SecStaticCodeRef code, const char *path, SecCSFlags flags, SecRequirementRef requested,
-                     int verbose, NSData *detached, CFErrorRef *errors);
-OSStatus prepare_requirements(id input, NSString *identifier, RequirementPlan **plan_out, CFErrorRef *errors);
-NSDictionary *collect_preserved_requirements(SecStaticCodeRef code, NSDictionary *info, const char *path,
-                                             size_t *max_size);
-OSStatus embed_requirements(SecStaticCodeRef code, const char *path, RequirementPlan *plan, NSDictionary *preserved,
-                            NSDictionary *parameters, NSMutableData *detached, CFErrorRef *errors);
+OSStatus verify_code(SecStaticCodeRef code, const char *path, const verify_options *options, bool *satisfied,
+                     CFErrorRef *errors);
+id find_identity(const char *name, const char *keychain);

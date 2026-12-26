@@ -15,20 +15,22 @@ var (
 	launchServicesPath = "System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/"
 )
 
-// The commands of /usr/bin that, as on macOS, run the tool of the same name from the selected developer directory;
-// /usr/bin/xcrun and /usr/bin/xcode-select are the same program.
+// The commands of /usr/bin that, as on macOS, run the tool of the same name from the selected developer directory. Both
+// Xcode and the Command Line Tools provide these.
 var developerTools = []string{
-	"DeRez", "GetFileInfo", "ResMerger", "Rez", "SetFile", "SplitForks", "actool", "agvtool", "ar", "as", "asa",
-	"atos", "bison", "bm4", "c++", "c++filt", "c89", "c99", "cc", "clang", "clang++", "clangd", "cmpdylib",
-	"codesign_allocate", "cpp", "ctags", "ctf_insert", "desdp", "devicectl", "dsymutil", "dwarfdump",
-	"dyld_info", "filtercalltree", "flex", "flex++", "g++", "gatherheaderdoc", "gcc", "gcov", "genstrings",
-	"git", "git-receive-pack", "git-shell", "git-upload-archive", "git-upload-pack", "gm4", "gnumake", "gperf",
-	"hdxml2manxml", "headerdoc2html", "heap", "ibtool", "ictool", "indent", "install_name_tool", "kmutil", "ld",
-	"leaks", "lex", "libtool", "lipo", "lldb", "llvm-g++", "llvm-gcc", "lorder", "m4", "make", "malloc_history",
-	"mig", "nm", "nmedit", "objdump", "opendiff", "otool", "pagestuff", "pip3", "python3", "ranlib",
-	"resolveLinks", "rpcgen", "sample", "sdef", "sdp", "segedit", "size", "sourcekit-lsp", "stapler",
-	"stringdups", "strings", "strip", "swift", "swiftc", "symbols", "unifdef", "unifdefall", "vmmap", "vtool",
-	"xcdebug", "xcodebuild", "xcscontrol", "xcsdiagnose", "xctrace", "xed", "xml2man", "yacc",
+	"DeRez", "GetFileInfo", "ResMerger", "Rez", "SetFile", "SplitForks", "ar", "as", "asa", "atos", "bison", "bm4",
+	"c++filt", "c89", "c99", "cmpdylib", "codesign_allocate", "cpp", "ctags", "ctf_insert", "devicectl", "dsymutil",
+	"dwarfdump", "dyld_info", "filtercalltree", "flex", "flex++", "gatherheaderdoc", "gcov", "gm4", "gnumake",
+	"gperf", "hdxml2manxml", "headerdoc2html", "heap", "indent", "install_name_tool", "ld", "leaks", "lex", "libtool",
+	"lipo", "lldb", "lorder", "m4", "make", "malloc_history", "mig", "nm", "nmedit", "objdump", "otool", "pagestuff",
+	"ranlib", "resolveLinks", "rpcgen", "sample", "segedit", "size", "sourcekit-lsp", "stringdups", "strings",
+	"strip", "symbols", "unifdef", "unifdefall", "vmmap", "vtool", "xml2man", "yacc",
+}
+
+// Those that need Xcode.
+var xcodeTools = []string{
+	"actool", "agvtool", "desdp", "genstrings", "ibtool", "ictool", "opendiff", "sdef", "sdp", "stapler",
+	"xcdebug", "xcodebuild", "xcscontrol", "xcsdiagnose", "xctrace", "xed",
 }
 
 func ownCommand(name string, arguments ...string) pkg {
@@ -191,38 +193,49 @@ var commands = []pkg{
 		ship:   []string{"bin/dash"},
 	},
 	{
-		name:   "ditto",
-		source: gitSource("darling-50579a09", "https://github.com/darlinghq/darling.git", "50579a09a3fe15e34b2dc660cacd26ca75ed1bec", "src/ditto"),
-		build:  compileArchiver("usr/bin/ditto", "src/ditto/ditto.c"),
-		ship:   []string{"usr/bin/ditto"},
+		name:  "ditto",
+		build: compileArchiver("usr/bin/ditto", append(ownSource, "-Wno-deprecated-declarations", "ditto.c")...),
+		ship:  []string{"usr/bin/ditto"},
 	},
 	{
 		name: "xip",
 		build: func(b *builder, directory string, root string) error {
 			packageKit := b.system("frameworks", "PackageKit")
-			return compileArchiver("usr/bin/xip", append(ownSource, "-Wno-deprecated-declarations", "-iquote", packageKit, "xip.c", filepath.Join(packageKit, "payload.c"),
-				"-I../libxar/xar/include", "-lxar", "-lcompression", "-framework", "Security", "-framework", "CoreFoundation")...)(b, directory, root)
+			return compileArchiver("usr/bin/xip", slices.Concat(ownSource, []string{
+				"-Wno-deprecated-declarations", "-iquote", packageKit, "xip.c", filepath.Join(packageKit, "payload.c"),
+				filepath.Join(packageKit, "extract.c"), filepath.Join(packageKit, "signature.c"),
+				"-lxar", "-lcompression", "-framework", "Security", "-framework", "CoreFoundation",
+			})...)(b, directory, root)
 		},
 		ship: []string{"usr/bin/xip"},
 	},
 	{
-		name:   "bomcmds",
-		source: gitSource("bomcmds-1", "https://github.com/LibreDarwin/BomCmds.git", "bomcmds-1", "src/libbom", "src/lsbom", "src/mkbom"),
-		build: steps(
-			compile("usr/bin/lsbom", "-std=c2x", "-D_DARWIN_C_SOURCE", "-Isrc", "-Wl,-dead_strip", "src/lsbom/lsbom.c", "src/libbom/bom_read.c"),
-			compile("usr/bin/mkbom", "-std=c2x", "-D_DARWIN_C_SOURCE", "-Isrc", "-Wl,-dead_strip", "src/mkbom/mkbom.c",
-				"src/libbom/bom_btree.c", "src/libbom/bom_cksum.c", "src/libbom/bom_writer.c", "src/libbom/fs_walk.c"),
-		),
-		ship: []string{"usr/bin/lsbom", "usr/bin/mkbom"},
+		name:  "pkgutil",
+		build: buildPkgutil,
+		ship:  []string{"usr/sbin/pkgutil"},
 	},
 	{
-		name:   "pkgutil",
-		source: gitSource("darling-installer-c95fb2af", "https://github.com/darlinghq/darling-installer.git", "c95fb2af16babef6284eb853e6f24c8f1a7a8df7", "src"),
-		build: in("src", compile("usr/sbin/pkgutil", "-std=c++14", "-I.", "-Dmain_pkgutil=main", `-DRECEIPTS_DIR="/private/var/db/receipts"`,
-			"main-pkgutil.cpp", "pkg/ReceiptsDb.cpp", "archive/FileReader.cpp",
-			"bom/BOMBTree.cpp", "bom/BOMFilesBTree.cpp", "bom/BOMStore.cpp",
-			"-lc++", "-framework", "CoreFoundation", "-Wl,-dead_strip")),
-		ship: []string{"usr/sbin/pkgutil"},
+		name: "productutil",
+		build: func(b *builder, directory string, root string) error {
+			packageKit, pkgutil := b.system("frameworks/PackageKit"), b.system("packages/pkgutil")
+			arguments := slices.Concat(ownSource, []string{
+				"-fobjc-arc", "-Wno-deprecated-declarations", "-iquote", ".", "-iquote", packageKit,
+				"-iquote", filepath.Dir(packageKit), "-iquote", pkgutil,
+				"main.m", "distribution.m", "bundle.m", "check.m", "summary.m", filepath.Join(pkgutil, "expand.m"),
+				"-lxar", "-lcompression", "-framework", "Security", "-framework", "Foundation", "-framework", "CoreFoundation",
+				"-framework", "CoreGraphics", "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers",
+			})
+			for _, source := range []string{"package.m", "version.m", "bom.m", "payload.c", "extract.c", "signature.c"} {
+				arguments = append(arguments, filepath.Join(packageKit, source))
+			}
+			return compileArchiver("usr/libexec/productutil", arguments...)(b, directory, root)
+		},
+		ship: []string{"usr/libexec/productutil"},
+	},
+	{
+		name:  "productbuild",
+		build: buildProductBuild,
+		ship:  []string{"usr/bin/productbuild"},
 	},
 	{
 		name:   "rsync",
@@ -406,6 +419,33 @@ var commands = []pkg{
 		ship: []string{"usr/bin/iconutil"},
 	},
 	{
+		name: "sips",
+		build: compile("usr/bin/sips", slices.Concat(ownSource, []string{
+			"-fobjc-arc", "sips.m", "-framework", "Foundation", "-framework", "CoreGraphics", "-framework", "ImageIO",
+			"-framework", "ColorSync", "-framework", "UniformTypeIdentifiers",
+		})...),
+		ship: []string{"usr/bin/sips"},
+	},
+	{
+		name: "textutil",
+		build: compile("usr/bin/textutil", slices.Concat(ownSource, []string{
+			"-fobjc-arc", "textutil.m", "-framework", "AppKit", "-framework", "Foundation", "-framework", "CoreFoundation",
+		})...),
+		ship: []string{"usr/bin/textutil"},
+	},
+	{
+		name: "mdfind",
+		build: steps(
+			compile("usr/bin/mdfind", slices.Concat(ownSource, []string{
+				"-fobjc-arc", "mdfind.m", "-framework", "CoreServices", "-framework", "Foundation",
+			})...),
+			compile("usr/bin/mdls", slices.Concat(ownSource, []string{
+				"-fobjc-arc", "mdls.m", "-framework", "CoreServices", "-framework", "Foundation",
+			})...),
+		),
+		ship: []string{"usr/bin/*"},
+	},
+	{
 		name:   "tiffutil",
 		source: gitSource("libtiff-4.4.0", "https://gitlab.com/libtiff/libtiff.git", "b6a17e567f143fab49734a9e09e5bafeb6f97354"),
 		grafts: []graft{
@@ -440,17 +480,28 @@ var commands = []pkg{
 	{
 		name: "xcselect",
 		build: func(b *builder, directory string, root string) error {
-			links := []string{"usr/bin/xcode-select"}
-			for _, name := range developerTools {
-				links = append(links, "usr/bin/"+name)
+			tools := func(names []string, requiresXcode string) recipe {
+				var links []string
+				for _, name := range names[1:] {
+					links = append(links, "usr/bin/"+name)
+				}
+				first := "usr/bin/" + names[0]
+				return steps(
+					compile(first, append(ownSource, "-DREQUIRES_XCODE="+requiresXcode, "shim.c", "-lxcselect")...),
+					hardlinks(first, links...),
+				)
 			}
 			return steps(
-				library("/usr/lib/libxcselect.dylib", append(ownSource, "-DXCSELECT_LIBRARY", "xcselect.c")...),
-				compile("usr/bin/xcrun", append(ownSource, "xcselect.c")...),
-				hardlinks("usr/bin/xcrun", links...),
+				library("/usr/lib/libxcselect.dylib", append(ownSource, "-fvisibility=hidden", "xcselect.c", "request.c")...),
+				compile("usr/bin/xcrun", append(ownSource, "xcrun.c", "-lxcselect")...),
+				compile("usr/bin/xcode-select", append(ownSource, "xcode-select.c", "-lxcselect")...),
+				tools(developerTools, "false"),
+				tools(xcodeTools, "true"),
+				buildToolSelector,
+				compile("usr/bin/assetutil", append(ownSource, "assetutil.c", "-lxcselect")...),
 			)(b, directory, root)
 		},
-		ship: []string{"usr/bin/*", "usr/lib/libxcselect.dylib"},
+		ship: []string{"usr/bin/*", "usr/libexec/tool-select", "usr/lib/libxcselect.dylib"},
 	},
 	{
 		name:   "7zip",
@@ -521,21 +572,43 @@ var commands = []pkg{
 		},
 		ship: []string{"usr/bin/*"},
 	},
+	ownCommand("aa", "-lAppleArchive"),
+	{
+		name: "kext_tools",
+		build: steps(
+			compile("sbin/kextload", slices.Concat(ownSource, []string{"kext_tools.c", "-framework", "IOKit", "-framework", "CoreFoundation"})...),
+			hardlinks("sbin/kextload", "sbin/kextunload", "usr/sbin/kextstat"),
+		),
+		ship: []string{"sbin/*", "usr/sbin/*"},
+	},
 	ownCommand("sandbox-exec"),
 	// Apple publishes no source of the current sw_vers; this one reads the system version as it does.
 	ownCommand("sw_vers", "-framework", "CoreFoundation"),
 	ownCommand("uuidgen"),
 }
 
+type libarchive struct {
+	headers string
+	library string
+	links   []string
+}
+
+func (b *builder) libarchive() (libarchive, error) {
+	prefix, err := b.installedPath("libarchive", "usr")
+	return libarchive{
+		headers: filepath.Join(prefix, "include"),
+		library: filepath.Join(prefix, "lib/libarchive.a"),
+		links:   []string{"-lexpat", "-llzma", "-lbz2", "-lz", "-liconv"},
+	}, err
+}
+
 func compileArchiver(output string, arguments ...string) recipe {
 	return func(b *builder, directory string, root string) error {
-		archive, err := b.installedPath("libarchive", "usr")
+		archive, err := b.libarchive()
 		if err != nil {
 			return err
 		}
-		return compile(output, append(slices.Clone(arguments),
-			"-I"+filepath.Join(archive, "include"), filepath.Join(archive, "lib/libarchive.a"),
-			"-lexpat", "-llzma", "-lbz2", "-lz", "-liconv")...)(b, directory, root)
+		return compile(output, slices.Concat(arguments, []string{"-I" + archive.headers, archive.library}, archive.links)...)(b, directory, root)
 	}
 }
 
@@ -588,4 +661,41 @@ func linkNetworkHeaders(b *builder, directory string, root string) error {
 		}
 	}
 	return nil
+}
+
+// packageWriter returns the arguments that compile and link what writes packages.
+func packageWriter(b *builder) ([]string, error) {
+	_, err := b.installedPath("bomcmds", "usr/bin/mkbom")
+	if err != nil {
+		return nil, err
+	}
+	bom := filepath.Join(b.work, "build/bomcmds/src/libbom")
+	packageKit, productBuild := b.system("frameworks/PackageKit"), b.system("packages/productbuild")
+	return slices.Concat(ownSource, []string{
+		"-fobjc-arc", "-Wno-deprecated-declarations", "-iquote", ".", "-iquote", packageKit, "-iquote", filepath.Dir(packageKit),
+		"-iquote", productBuild, "-iquote", bom,
+		filepath.Join(productBuild, "package_writer.m"), filepath.Join(packageKit, "pack.c"), filepath.Join(packageKit, "version.m"),
+		filepath.Join(bom, "bom_cksum.c"), filepath.Join(bom, "bom_writer.c"), filepath.Join(bom, "fs_walk.c"),
+		"-lxar", "-lcompression", "-framework", "Security", "-framework", "Foundation", "-framework", "CoreFoundation",
+	}), nil
+}
+
+func buildPkgutil(b *builder, directory string, root string) error {
+	arguments, err := packageWriter(b)
+	if err != nil {
+		return err
+	}
+	for _, source := range []string{"package.m", "receipt.m", "bom.m", "payload.c", "extract.c", "signature.c"} {
+		arguments = append(arguments, filepath.Join(b.system("frameworks/PackageKit"), source))
+	}
+	return compileArchiver("usr/sbin/pkgutil", append(arguments, "pkgutil.m", "expand.m", "flatten.m")...)(b, directory, root)
+}
+
+func buildProductBuild(b *builder, directory string, root string) error {
+	arguments, err := packageWriter(b)
+	if err != nil {
+		return err
+	}
+	return compileArchiver("usr/bin/productbuild", append(arguments,
+		"main.m", "archive.m", "component.m", "product.m", "signature.m", "xml.m")...)(b, directory, root)
 }

@@ -17,20 +17,98 @@ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
 
-#import "appkit.h"
+#import "color.h"
 
 SWIPTERM_EXPORT NSString *const NSColorListDidChangeNotification = @"NSColorListDidChangeNotification";
-
-@class NSColor;
-SWIPTERM_EXPORT
-@interface NSColorList : NSObject <NSCoding>
-@property(nonatomic, readonly, copy) NSString *name;
-@end
+SWIPTERM_EXPORT NSString *const NSColorListNotEditableException = @"NSColorListNotEditableException";
 
 @implementation NSColorList {
     NSMutableArray<NSString *> *_keys;
     NSMutableArray<NSColor *> *_colors;
     NSString *_path;
+}
+
+static NSMutableDictionary<NSString *, NSColorList *> *named_lists;
+
++ (NSMutableDictionary<NSString *, NSColorList *> *)namedLists {
+    if (!named_lists) {
+        named_lists = [NSMutableDictionary new];
+        for (NSColorList *list in system_color_lists()) {
+            named_lists[list.name] = list;
+        }
+        for (NSString *library in NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSAllDomainsMask, YES)) {
+            NSString *directory = [library stringByAppendingPathComponent:@"Colors"];
+            for (NSString *file in [NSFileManager.defaultManager contentsOfDirectoryAtPath:directory error:nil]) {
+                NSString *name = file.stringByDeletingPathExtension;
+                if ([file.pathExtension isEqual:@"clr"] && !named_lists[name]) {
+                    named_lists[name] = [[self alloc] initWithName:name
+                                                          fromFile:[directory stringByAppendingPathComponent:file]];
+                }
+            }
+        }
+    }
+    return named_lists;
+}
+
++ (NSColorList *)colorListNamed:(NSString *)name {
+    @synchronized(NSColorList.class) {
+        return name ? self.namedLists[name] : nil;
+    }
+}
+
++ (NSArray<NSColorList *> *)availableColorLists {
+    @synchronized(NSColorList.class) {
+        return self.namedLists.allValues;
+    }
+}
+
++ (NSString *)userDirectory {
+    return [NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES).firstObject
+        stringByAppendingPathComponent:@"Colors"];
+}
+
+- (NSString *)userFile {
+    return [NSColorList.userDirectory stringByAppendingPathComponent:[_name stringByAppendingPathExtension:@"clr"]];
+}
+
+- (BOOL)writeToURL:(NSURL *)url error:(NSError **)error {
+    [self _loadColors];
+    if (!url) {
+        [NSFileManager.defaultManager createDirectoryAtPath:NSColorList.userDirectory
+                                withIntermediateDirectories:YES
+                                                 attributes:nil
+                                                      error:nil];
+        url = [NSURL fileURLWithPath:self.userFile];
+        @synchronized(NSColorList.class) {
+            NSColorList.namedLists[_name] = self;
+        }
+    }
+    NSData *data = [NSKeyedArchiver archivedDataWithRootObject:self requiringSecureCoding:NO error:error];
+    return [data writeToURL:url options:NSDataWritingAtomic error:error];
+}
+
+- (BOOL)writeToFile:(NSString *)path {
+    return [self writeToURL:path ? [NSURL fileURLWithPath:path] : nil error:nil];
+}
+
+- (void)removeFile {
+    [NSFileManager.defaultManager removeItemAtPath:self.userFile error:nil];
+    @synchronized(NSColorList.class) {
+        if (NSColorList.namedLists[_name] == self) {
+            [NSColorList.namedLists removeObjectForKey:_name];
+        }
+    }
+}
+
+- (void)requireEditable {
+    if (!_editable) {
+        [NSException raise:NSColorListNotEditableException
+                    format:@"Attempt to change noneditable color list %@", _name];
+    }
+}
+
++ (BOOL)supportsSecureCoding {
+    return YES;
 }
 
 - (instancetype)initWithName:(NSString *)name {
@@ -48,6 +126,7 @@ SWIPTERM_EXPORT
     if ((self = [super init])) {
         _name = name.copy;
         _path = path.copy;
+        _editable = YES;
         _keys = [NSMutableArray new];
         _colors = [NSMutableArray new];
         if (!lazy) {
@@ -121,13 +200,26 @@ SWIPTERM_EXPORT
     return [self colorWithKey:soughtKey indexPtr:&index];
 }
 
+- (void)removeColorWithKey:(NSString *)key {
+    [self requireEditable];
+    [self _loadColors];
+    NSUInteger index = [_keys indexOfObject:key];
+    if (index != NSNotFound) {
+        [_keys removeObjectAtIndex:index];
+        [_colors removeObjectAtIndex:index];
+        [self _changed:key];
+    }
+}
+
 - (void)setColor:(NSColor *)color forKey:(NSString *)key {
+    [self requireEditable];
     [self _loadColors];
     NSUInteger previous = [_keys indexOfObject:key];
     [self insertColor:color key:key atIndex:previous == NSNotFound ? _keys.count : previous];
 }
 
 - (void)insertColor:(NSColor *)color key:(NSString *)key atIndex:(NSUInteger)index {
+    [self requireEditable];
     [self _loadColors];
     NSUInteger previous = [_keys indexOfObject:key];
     if (previous != NSNotFound) {

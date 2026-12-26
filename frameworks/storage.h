@@ -53,3 +53,21 @@ static inline id storage_request(NSDictionary *request, void (^progress)(uint64_
     }
     return value;
 }
+
+// The attached image with the BSD name `device` and the mount point `mount`, where given.
+static inline NSDictionary *storage_image(NSString *device, NSString *mount, NSError **error) {
+    NSArray *images = storage_request(@{@"operation" : @"images"}, nil, error);
+    for (NSDictionary *image in images) {
+        if (device && ![[NSString stringWithFormat:@"disk%@", image[@"device"]] isEqual:device]) {
+            continue;
+        }
+        if (mount && ![image[@"mount"] isEqual:mount]) {
+            continue;
+        }
+        return image;
+    }
+    if (images && error) {
+        *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:ENODEV userInfo:nil];
+    }
+    return nil;
+}

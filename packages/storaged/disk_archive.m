@@ -532,7 +532,7 @@ static int unpack(FILE *reader, NSArray<DiskEntry *> *entries, NSString *volume)
     return 0;
 }
 
-int image_extract(NSString *source, NSString *volume, int (^measured)(uint64_t, NSError **), NSError **error) {
+int image_extract(NSString *source, NSString *volume, NSError **error) {
     NSMutableArray *entries = [NSMutableArray array];
     __block uint64_t size = 0;
     int code = archive_tool(source, true, ^int(FILE *reader) {
@@ -544,12 +544,7 @@ int image_extract(NSString *source, NSString *volume, int (^measured)(uint64_t, 
     if (code) {
         return code;
     }
-    if (measured) {
-        code = measured(size, error);
-    }
-    if (!code) {
-        code = check_space(volume.stringByDeletingLastPathComponent, size, NULL, error);
-    }
+    code = check_space(volume.stringByDeletingLastPathComponent, size, NULL, error);
     if (code) {
         return code;
     }

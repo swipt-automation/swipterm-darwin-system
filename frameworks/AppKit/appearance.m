@@ -5,6 +5,10 @@ SWIPTERM_EXPORT NSString *const NSAppearanceNameDarkAqua = @"NSAppearanceNameDar
 SWIPTERM_EXPORT NSString *const NSAppearanceNameVibrantLight = @"NSAppearanceNameVibrantLight";
 SWIPTERM_EXPORT NSString *const NSAppearanceNameVibrantDark = @"NSAppearanceNameVibrantDark";
 
+static NSString *const accessibility_aqua = @"NSAppearanceNameAccessibilityAqua";
+static NSString *const accessibility_dark_aqua = @"NSAppearanceNameAccessibilityDarkAqua";
+extern NSString *const NSAppearanceNameLightContent;
+
 @interface NSCompositeAppearance : NSAppearance
 @end
 @implementation NSCompositeAppearance
@@ -12,10 +16,7 @@ SWIPTERM_EXPORT NSString *const NSAppearanceNameVibrantDark = @"NSAppearanceName
 
 @implementation NSAppearance
 
-+ (instancetype)appearanceNamed:(NSString *)name {
-    if (!name) {
-        return nil;
-    }
++ (instancetype)sharedAppearanceWithName:(NSString *)name {
     static NSMutableDictionary *appearances;
     @synchronized(NSAppearance.class) {
         if (!appearances) {
@@ -23,12 +24,57 @@ SWIPTERM_EXPORT NSString *const NSAppearanceNameVibrantDark = @"NSAppearanceName
         }
         NSAppearance *value = appearances[name];
         if (!value) {
-            value = [NSCompositeAppearance new];
+            BOOL builtin = [name hasPrefix:@"NSAppearanceName"];
+            value = [(builtin ? NSCompositeAppearance.class : NSAppearance.class) new];
             value->_name = name.copy;
             appearances[name] = value;
         }
         return value;
     }
+}
+
++ (instancetype)appearanceNamed:(NSString *)name {
+    if (!name) {
+        return nil;
+    }
+    if ([name isEqual:NSAppearanceNameLightContent]) {
+        return [self _aquaAppearance];
+    }
+    // The user has to increase the contrast to get the accessibility appearances.
+    return [self sharedAppearanceWithName:[name stringByReplacingOccurrencesOfString:@"NameAccessibility"
+                                                                          withString:@"Name"]];
+}
+
++ (instancetype)_aquaAppearance {
+    return [self sharedAppearanceWithName:NSAppearanceNameAqua];
+}
+
++ (instancetype)_darkAquaAppearance {
+    return [self sharedAppearanceWithName:NSAppearanceNameDarkAqua];
+}
+
++ (instancetype)_vibrantLightAppearance {
+    return [self sharedAppearanceWithName:NSAppearanceNameVibrantLight];
+}
+
++ (instancetype)_vibrantDarkAppearance {
+    return [self sharedAppearanceWithName:NSAppearanceNameVibrantDark];
+}
+
++ (instancetype)_aquaAppearanceWithAccessibility:(BOOL)accessibility {
+    return [self sharedAppearanceWithName:accessibility ? accessibility_aqua : NSAppearanceNameAqua];
+}
+
++ (instancetype)_darkAquaAppearanceWithAccessibility:(BOOL)accessibility {
+    return [self sharedAppearanceWithName:accessibility ? accessibility_dark_aqua : NSAppearanceNameDarkAqua];
+}
+
+- (instancetype)initWithAppearanceNamed:(NSString *)name bundle:(NSBundle *)bundle {
+    return [NSAppearance appearanceNamed:name];
+}
+
+- (BOOL)allowsVibrancy {
+    return [_name containsString:@"Vibrant"];
 }
 
 + (instancetype)_applicationAppearance {
@@ -68,15 +114,13 @@ SWIPTERM_EXPORT NSString *const NSAppearanceNameVibrantDark = @"NSAppearanceName
 }
 
 - (NSString *)bestMatchFromAppearancesWithNames:(NSArray<NSString *> *)names {
-    if ([names containsObject:_name]) {
-        return _name;
-    }
-    for (NSString *name in names) {
-        if ([name containsString:@"Dark"] == [_name containsString:@"Dark"]) {
+    NSString *fallback = [_name containsString:@"Dark"] ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua;
+    for (NSString *name in @[ _name, [_name stringByReplacingOccurrencesOfString:@"Accessibility" withString:@""] ]) {
+        if ([names containsObject:name]) {
             return name;
         }
     }
-    return names.firstObject;
+    return [self isMemberOfClass:NSCompositeAppearance.class] && [names containsObject:fallback] ? fallback : nil;
 }
 
 + (BOOL)supportsSecureCoding {
@@ -88,7 +132,7 @@ SWIPTERM_EXPORT NSString *const NSAppearanceNameVibrantDark = @"NSAppearanceName
 }
 
 - (instancetype)initWithCoder:(NSCoder *)coder {
-    return [NSAppearance appearanceNamed:[coder decodeObjectOfClass:NSString.class forKey:@"NSName"]];
+    return [NSAppearance appearanceNamed:[coder decodeObjectOfClass:NSString.class forKey:@"NSAppearanceName"]];
 }
 
 - (void)encodeWithCoder:(NSCoder *)coder {

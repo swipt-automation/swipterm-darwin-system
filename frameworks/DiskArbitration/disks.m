@@ -3,20 +3,88 @@
 #include <sys/mount.h>
 #import "storage.h"
 
-#define KEY(name) SWIPTERM_EXPORT const CFStringRef kDADiskDescription##name##Key = CFSTR(#name)
-KEY(MediaLeaf);
+#define KEY(name) SWIPTERM_EXPORT const CFStringRef kDADiskDescription##name##Key = CFSTR("DA" #name)
 KEY(VolumeKind);
 KEY(VolumeMountable);
 KEY(VolumeName);
 KEY(VolumeNetwork);
 KEY(VolumePath);
 KEY(VolumeType);
+KEY(VolumeUUID);
+KEY(MediaBlockSize);
+KEY(MediaBSDMajor);
+KEY(MediaBSDMinor);
+KEY(MediaBSDName);
+KEY(MediaBSDUnit);
+KEY(MediaContent);
+KEY(MediaEjectable);
+KEY(MediaIcon);
+KEY(MediaKind);
+KEY(MediaLeaf);
+KEY(MediaName);
+KEY(MediaPath);
+KEY(MediaRemovable);
+KEY(MediaSize);
+KEY(MediaType);
+KEY(MediaUUID);
+KEY(MediaWhole);
+KEY(MediaWritable);
+KEY(MediaEncrypted);
+KEY(MediaEncryptionDetail);
+KEY(DeviceGUID);
+KEY(DeviceInternal);
+KEY(DeviceModel);
+KEY(DevicePath);
+KEY(DeviceProtocol);
+KEY(DeviceRevision);
+KEY(DeviceUnit);
+KEY(DeviceVendor);
+KEY(DeviceTDMLocked);
+KEY(BusName);
+KEY(BusPath);
+KEY(RepairRunning);
+SWIPTERM_EXPORT const CFStringRef kDADiskDescriptionFSKitPrefix = CFSTR("FS");
+
+#define DESCRIPTION(name) (__bridge NSString *)kDADiskDescription##name##Key
+
+SWIPTERM_EXPORT CFDictionaryRef kDADiskDescriptionMatchMediaUnformatted;
+SWIPTERM_EXPORT CFDictionaryRef kDADiskDescriptionMatchMediaWhole;
+SWIPTERM_EXPORT CFDictionaryRef kDADiskDescriptionMatchVolumeMountable;
+SWIPTERM_EXPORT CFDictionaryRef kDADiskDescriptionMatchVolumeUnrecognized;
+SWIPTERM_EXPORT CFArrayRef kDADiskDescriptionWatchVolumeName;
+SWIPTERM_EXPORT CFArrayRef kDADiskDescriptionWatchVolumePath;
+
+__attribute__((constructor)) static void initialize(void) {
+    kDADiskDescriptionMatchMediaUnformatted = CFBridgingRetain(
+        @{DESCRIPTION(MediaContent) : @"",
+          DESCRIPTION(MediaWhole) : @YES});
+    kDADiskDescriptionMatchMediaWhole = CFBridgingRetain(@{DESCRIPTION(MediaWhole) : @YES});
+    kDADiskDescriptionMatchVolumeMountable = CFBridgingRetain(@{DESCRIPTION(VolumeMountable) : @YES});
+    kDADiskDescriptionMatchVolumeUnrecognized = CFBridgingRetain(
+        @{DESCRIPTION(VolumeMountable) : @NO,
+          DESCRIPTION(MediaLeaf) : @YES});
+    kDADiskDescriptionWatchVolumeName = CFBridgingRetain(@[ DESCRIPTION(VolumeName) ]);
+    kDADiskDescriptionWatchVolumePath = CFBridgingRetain(@[ DESCRIPTION(VolumePath) ]);
+}
 
 @interface SwiptermDisk : NSObject
 @property(copy) NSString *bsdName;
+// With the path of the volume as a string: a URL would follow what is mounted there.
 @property(copy) NSDictionary *info;
+- (NSDictionary *)volumeDescription;
+@property(strong) id session;
 @end
 @implementation SwiptermDisk
+
+- (NSDictionary *)volumeDescription {
+    NSMutableDictionary *result = [_info mutableCopy];
+    NSString *path = result[DESCRIPTION(VolumePath)];
+    if (path) {
+        result[DESCRIPTION(VolumePath)] = [NSURL fileURLWithPath:path isDirectory:YES];
+    }
+    return result;
+}
+
 @end
 
 // Use the guest's getfsstat so the device names, paths, and flags belong to
@@ -39,15 +107,15 @@ static NSDictionary<NSString *, SwiptermDisk *> *volumes(void) {
         SwiptermDisk *disk = [SwiptermDisk new];
         disk.bsdName = [NSString stringWithFormat:@"disk%u", (unsigned)mount->f_fsid.val[0]];
         disk.info = @{
-            @"MediaLeaf" : @YES,
-            @"MediaBSDName" : disk.bsdName,
-            @"VolumeKind" : kind,
-            @"VolumeType" : kind.uppercaseString,
-            @"VolumeMountable" : @YES,
-            @"VolumeName" : [path isEqual:@"/"] ? @"Macintosh HD" : path.lastPathComponent,
-            @"VolumeNetwork" : @(!(mount->f_flags & MNT_LOCAL)),
-            @"MediaWritable" : @(!(mount->f_flags & MNT_RDONLY)),
-            @"VolumePath" : [NSURL fileURLWithPath:path isDirectory:YES],
+            DESCRIPTION(MediaLeaf) : @YES,
+            DESCRIPTION(MediaBSDName) : disk.bsdName,
+            DESCRIPTION(VolumeKind) : kind,
+            DESCRIPTION(VolumeType) : kind.uppercaseString,
+            DESCRIPTION(VolumeMountable) : @YES,
+            DESCRIPTION(VolumeName) : [path isEqual:@"/"] ? @"Macintosh HD" : path.lastPathComponent,
+            DESCRIPTION(VolumeNetwork) : @(!(mount->f_flags & MNT_LOCAL)),
+            DESCRIPTION(MediaWritable) : @(!(mount->f_flags & MNT_RDONLY)),
+            DESCRIPTION(VolumePath) : path,
         };
         result[disk.bsdName] = disk;
     }
@@ -70,6 +138,7 @@ typedef NS_ENUM(int, Event) { Appeared, Disappeared, Changed, Approval, Idle };
 @interface SwiptermDiskSession : NSObject
 @property(strong) NSMutableArray<SwiptermDiskObserver *> *observers;
 @property(copy) NSDictionary<NSString *, SwiptermDisk *> *previous;
+@property(strong) dispatch_queue_t queue;
 @property(strong) dispatch_source_t timer;
 @property(strong) id runLoop;
 @property(nonatomic) CFRunLoopTimerRef runLoopTimer;
@@ -110,8 +179,9 @@ typedef NS_ENUM(int, Event) { Appeared, Disappeared, Changed, Approval, Idle };
             for (NSString *key in source) {
                 SwiptermDisk *disk = source[key];
                 BOOL matches = YES;
+                NSDictionary *description = entry.match.count ? [disk volumeDescription] : nil;
                 for (NSString *field in entry.match) {
-                    if (![entry.match[field] isEqual:disk.info[field]]) {
+                    if (![entry.match[field] isEqual:description[field]]) {
                         matches = NO;
                     }
                 }
@@ -141,11 +211,23 @@ typedef NS_ENUM(int, Event) { Appeared, Disappeared, Changed, Approval, Idle };
     }
 }
 
+- (void)perform:(void (^)(void))block {
+    @synchronized(self) {
+        if (_queue) {
+            dispatch_async(_queue, block);
+        } else if (_runLoop) {
+            CFRunLoopPerformBlock((__bridge CFRunLoopRef)_runLoop, (__bridge CFStringRef)_mode, block);
+            CFRunLoopWakeUp((__bridge CFRunLoopRef)_runLoop);
+        }
+    }
+}
+
 - (void)unschedule {
     if (_timer) {
         dispatch_source_cancel(_timer);
     }
     _timer = nil;
+    _queue = nil;
     if (_runLoopTimer) {
         CFRunLoopTimerInvalidate(_runLoopTimer);
         CFRelease(_runLoopTimer);
@@ -173,6 +255,7 @@ SWIPTERM_EXPORT void DASessionSetDispatchQueue(DASessionRef session, dispatch_qu
         if (!queue) {
             return;
         }
+        s.queue = queue;
         s.timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
         __weak SwiptermDiskSession *weak = s;
         dispatch_source_set_event_handler(s.timer, ^{ [weak scan]; });
@@ -209,7 +292,6 @@ SWIPTERM_EXPORT void DASessionUnscheduleFromRunLoop(DASessionRef session, CFRunL
 
 SWIPTERM_EXPORT DADiskRef DADiskCreateFromBSDName(CFAllocatorRef allocator, DASessionRef session, const char *name) {
     (void)allocator;
-    (void)session;
     NSString *bsd = @(name).lastPathComponent;
     SwiptermDisk *disk = volumes()[bsd];
     if (!disk) {
@@ -220,26 +302,28 @@ SWIPTERM_EXPORT DADiskRef DADiskCreateFromBSDName(CFAllocatorRef allocator, DASe
             disk = [SwiptermDisk new];
             disk.bsdName = bsd;
             disk.info = @{
-                @"MediaLeaf" : @YES,
-                @"MediaBSDName" : bsd,
-                @"VolumeMountable" : @YES,
-                @"VolumeNetwork" : @NO,
-                @"MediaWritable" : @NO
+                DESCRIPTION(MediaLeaf) : @YES,
+                DESCRIPTION(MediaBSDName) : bsd,
+                DESCRIPTION(VolumeMountable) : @YES,
+                DESCRIPTION(VolumeNetwork) : @NO,
+                DESCRIPTION(MediaWritable) : @NO
             };
             break;
         }
     }
+    disk.session = (__bridge id)session;
     return (__bridge_retained DADiskRef)disk;
 }
 
 SWIPTERM_EXPORT DADiskRef DADiskCreateFromVolumePath(CFAllocatorRef allocator, DASessionRef session, CFURLRef path) {
     (void)allocator;
-    (void)session;
     struct statfs info;
     if (statfs(((__bridge NSURL *)path).fileSystemRepresentation, &info)) {
         return nullptr;
     }
-    return (__bridge_retained DADiskRef)volumes()[[NSString stringWithFormat:@"disk%u", (unsigned)info.f_fsid.val[0]]];
+    SwiptermDisk *disk = volumes()[[NSString stringWithFormat:@"disk%u", (unsigned)info.f_fsid.val[0]]];
+    disk.session = (__bridge id)session;
+    return (__bridge_retained DADiskRef)disk;
 }
 
 SWIPTERM_EXPORT const char *DADiskGetBSDName(DADiskRef disk) {
@@ -247,7 +331,7 @@ SWIPTERM_EXPORT const char *DADiskGetBSDName(DADiskRef disk) {
 }
 
 SWIPTERM_EXPORT CFDictionaryRef DADiskCopyDescription(DADiskRef disk) {
-    return (__bridge_retained CFDictionaryRef)((__bridge SwiptermDisk *)disk).info;
+    return (__bridge_retained CFDictionaryRef)[(__bridge SwiptermDisk *)disk volumeDescription];
 }
 
 SWIPTERM_EXPORT DADissenterRef DADissenterCreate(CFAllocatorRef allocator, DAReturn status, CFStringRef string) {
@@ -314,4 +398,58 @@ SWIPTERM_EXPORT void DAUnregisterCallback(DASessionRef session, void *callback, 
 
 SWIPTERM_EXPORT void DAUnregisterApprovalCallback(DASessionRef session, void *callback, void *context) {
     DAUnregisterCallback(session, callback, context);
+}
+
+static DAReturn disk_status(NSError *error) {
+    if (![error.domain isEqual:NSPOSIXErrorDomain]) {
+        return kDAReturnError;
+    }
+    switch (error.code) {
+    case EBUSY:
+        return kDAReturnBusy;
+    case EPERM:
+        return kDAReturnNotPermitted;
+    case EINVAL:
+        return kDAReturnNotMounted;
+    case ENODEV:
+        return kDAReturnNotFound;
+    default:
+        return unix_err((int)error.code);
+    }
+}
+
+// The container's own volumes stay mounted; only those of attached images can go.
+static void request_disk(DADiskRef ref, NSDictionary *operation, void (*callback)(DADiskRef, DADissenterRef, void *),
+                         void *context) {
+    SwiptermDisk *disk = (__bridge SwiptermDisk *)ref;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+        NSError *error = nil;
+        NSDictionary *image = storage_image(disk.bsdName, nil, &error);
+        if (image) {
+            NSMutableDictionary *request = [operation mutableCopy];
+            request[@"source"] = image[@"source"];
+            request[@"device"] = image[@"device"];
+            storage_request(request, nil, &error);
+        }
+        if (!callback) {
+            return;
+        }
+        id dissenter = error ? CFBridgingRelease(DADissenterCreate(nullptr, disk_status(error),
+                                                                   (__bridge CFStringRef)error.localizedDescription))
+                             : nil;
+        [(SwiptermDiskSession *)disk.session
+            perform:^{ callback((__bridge DADiskRef)disk, (__bridge DADissenterRef)dissenter, context); }];
+    });
+}
+
+SWIPTERM_EXPORT void DADiskUnmount(DADiskRef disk, DADiskUnmountOptions options, DADiskUnmountCallback callback,
+                                   void *context) {
+    BOOL force = (options & kDADiskUnmountOptionForce) != 0;
+    request_disk(disk, @{@"operation" : @"unmount", @"force" : @(force)}, callback, context);
+}
+
+SWIPTERM_EXPORT void DADiskEject(DADiskRef disk, DADiskEjectOptions options, DADiskEjectCallback callback,
+                                 void *context) {
+    (void)options;
+    request_disk(disk, @{@"operation" : @"eject"}, callback, context);
 }

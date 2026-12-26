@@ -41,7 +41,7 @@ void write_data(const char *path, NSData *data) {
 
 NSString *status_message(OSStatus status) {
     if (status > 0) {
-        return @(strerror(status));
+        return @(strerror(status > errSecErrnoBase ? status - errSecErrnoBase : status));
     }
     return CFBridgingRelease(SecCopyErrorMessageString(status, nullptr))
                ?: [NSString stringWithFormat:@"OSStatus %d", status];

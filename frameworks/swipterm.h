@@ -38,6 +38,14 @@ static inline const char *host_cpath(const char *guest, bool follow, char host[P
 // Writes the guest path when visible and the original host path otherwise.
 bool swipterm_path_to_guest(const char *host, char guest[PATH_MAX]);
 
+// Host code creates files that belong to the owner of the container. Around a call that can create the file or the
+// directory at the host path `host`, these give what it creates to the current user.
+void *swipterm_creation_begin(const char *host);
+void swipterm_creation_end(void *creation);
+// An output stream creates its file when it opens, which takes the host path from an NSString associated by this
+// selector. CoreFoundation and Foundation share the streams.
+#define SWIPTERM_STREAM_PATH "swiptermStreamPath"
+
 // Whether the guest loader has mapped this host library. Older runners do not expose their mappings.
 bool swipterm_host_library_is_mapped(const char *host_executable) __attribute__((weak_import));
 
@@ -46,8 +54,8 @@ int swipterm_mount(const char *source, const char *path, uid_t owner, dev_t devi
 // unmount(2) that tells which process keeps the volume busy.
 int swipterm_unmount(const char *path, int flags, pid_t *busy);
 
-// A connection to the USB devices of the container, which only read, write and close accept, or -1. Older runners do not
-// have it.
+// A connection to the USB devices of the container, which only read, write and close accept, or -1. Older runners do
+// not have it.
 int swipterm_usb_connect(void) __attribute__((weak_import));
 
 int swipterm_crash_reporting(bool enabled);

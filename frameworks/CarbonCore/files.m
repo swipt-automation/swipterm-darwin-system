@@ -52,26 +52,51 @@ static OSErr status(void) {
     }
 }
 
+typedef struct {
+    OSStatus code;
+    const char *name;
+    const char *comment;
+} status_description;
+
+// The codes that this framework returns.
+static const status_description descriptions[] = {
+#define STATUS(name, comment) {name, #name, comment}
+    STATUS(noErr, "Call succeeded with no error"),
+    STATUS(dskFulErr, "disk full"),
+    STATUS(ioErr, "I/O error (bummers)"),
+    STATUS(posErr, "tried to position to before start of file (r/w)"),
+    STATUS(eofErr, "End of file"),
+    STATUS(tmfoErr, "too many files open"),
+    STATUS(fnfErr, "File not found"),
+    STATUS(wPrErr, "diskette is write protected."),
+    STATUS(dupFNErr, "duplicate filename (rename)"),
+    STATUS(paramErr, "error in user parameter list"),
+    STATUS(rfNumErr, "refnum error"),
+    STATUS(permErr, "permissions error (on file open)"),
+    STATUS(memFullErr, "Not enough room in heap zone /"),
+    STATUS(nilHandleErr, "Master Pointer was NIL in HandleZone or other"),
+    STATUS(resNotFound, "Resource not found"),
+    STATUS(mapReadErr, "map inconsistent with operation"),
+    STATUS(handlerNotFoundErr, "handler not found"),
+    STATUS(pathTooLongErr, ""),
+#undef STATUS
+};
+
+static status_description describe(OSStatus code) {
+    for (size_t index = 0; index < sizeof(descriptions) / sizeof(*descriptions); index++) {
+        if (descriptions[index].code == code) {
+            return descriptions[index];
+        }
+    }
+    return (status_description){code, "", ""};
+}
+
 EXPORT const char *GetMacOSStatusErrorString(OSStatus code) {
-    switch (code) {
-    case noErr:
-        return "No error";
-    case fnfErr:
-        return "File not found";
-    case permErr:
-        return "Permission denied";
-    case paramErr:
-        return "Invalid parameter";
-    case eofErr:
-        return "End of file";
-    case resNotFound:
-        return "Resource not found";
-    default: {
-        static _Thread_local char message[64];
-        snprintf(message, sizeof(message), "OSStatus %d", (int)code);
-        return message;
-    }
-    }
+    return describe(code).name;
+}
+
+EXPORT const char *GetMacOSStatusCommentString(OSStatus code) {
+    return describe(code).comment;
 }
 
 EXPORT OSStatus FSPathMakeRefWithOptions(const UInt8 *input, OptionBits options, FSRef *ref, Boolean *isDirectory) {

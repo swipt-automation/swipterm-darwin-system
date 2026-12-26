@@ -21,7 +21,10 @@ SWIPTERM_EXPORT int sqlite3_open(const char *filename, sqlite3 **database) {
             *database = nullptr;
             return SQLITE_CANTOPEN;
         }
-        return host_open(path.UTF8String, database);
+        void *creation = swipterm_creation_begin(path.UTF8String);
+        int result = host_open(path.UTF8String, database);
+        swipterm_creation_end(creation);
+        return result;
     }
 }
 
@@ -35,7 +38,10 @@ SWIPTERM_EXPORT int sqlite3_open_v2(const char *filename, sqlite3 **database, in
             *database = nullptr;
             return SQLITE_CANTOPEN;
         }
-        return host_open_v2(path.UTF8String, database, flags, vfs);
+        void *creation = flags & SQLITE_OPEN_CREATE ? swipterm_creation_begin(path.UTF8String) : nullptr;
+        int result = host_open_v2(path.UTF8String, database, flags, vfs);
+        swipterm_creation_end(creation);
+        return result;
     }
 }
 
@@ -51,6 +57,9 @@ SWIPTERM_EXPORT int sqlite3_open16(const void *filename, sqlite3 **database) {
             *database = nullptr;
             return SQLITE_CANTOPEN;
         }
-        return host_open16([path cStringUsingEncoding:NSUTF16LittleEndianStringEncoding], database);
+        void *creation = swipterm_creation_begin(path.UTF8String);
+        int result = host_open16([path cStringUsingEncoding:NSUTF16LittleEndianStringEncoding], database);
+        swipterm_creation_end(creation);
+        return result;
     }
 }

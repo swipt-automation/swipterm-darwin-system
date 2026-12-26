@@ -9,6 +9,27 @@
 
 @implementation SwiptermAttachedDeviceInfo
 
+- (instancetype)initWithImage:(NSDictionary *)image {
+    if ((self = [super init])) {
+        _BSDName = [NSString stringWithFormat:@"disk%@", image[@"device"]];
+        _mountPoint = image[@"mount"];
+        _imageURL = [NSURL fileURLWithPath:image[@"source"] isDirectory:NO];
+    }
+    return self;
+}
+
+- (instancetype)initWithBSDName:(NSString *)name error:(NSError **)error {
+    for (NSDictionary *image in storage_request(@{@"operation" : @"images"}, nil, error)) {
+        if ([[NSString stringWithFormat:@"disk%@", image[@"device"]] isEqual:name.lastPathComponent]) {
+            return [self initWithImage:image];
+        }
+    }
+    if (error && !*error) {
+        *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:ENOENT userInfo:nil];
+    }
+    return nil;
+}
+
 + (NSArray *)newDevicesArrayWithError:(NSError **)error {
     NSArray *images = storage_request(@{@"operation" : @"images"}, nil, error);
     if (!images) {
@@ -16,11 +37,7 @@
     }
     NSMutableArray *devices = [NSMutableArray array];
     for (NSDictionary *image in images) {
-        SwiptermAttachedDeviceInfo *device = [self new];
-        device.BSDName = [NSString stringWithFormat:@"disk%@", image[@"device"]];
-        device.mountPoint = image[@"mount"];
-        device.imageURL = [NSURL fileURLWithPath:image[@"source"] isDirectory:NO];
-        [devices addObject:device];
+        [devices addObject:[[self alloc] initWithImage:image]];
     }
     return devices;
 }

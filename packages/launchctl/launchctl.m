@@ -412,6 +412,10 @@ static void print_service(target target, xpc_object_t job) {
     print_indented(1, "active count = %d\n", pid ? 1 : 0);
     print_indented(1, "path = %s\n", path ?: "(submitted by a process)");
     print_indented(1, "type = %s\n", !path ? "Submitted" : target.uid == SYSTEM ? "LaunchDaemon" : "LaunchAgent");
+    const char *manager = xpc_dictionary_get_string(job, "manager");
+    if (manager) {
+        print_indented(1, "managed_by = %s\n", manager);
+    }
     print_indented(1, "state = %s\n\n", pid ? "running" : "not running");
 
     xpc_object_t arguments = xpc_dictionary_get_array(plist, "ProgramArguments");

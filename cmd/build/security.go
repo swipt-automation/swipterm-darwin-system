@@ -16,7 +16,11 @@ var security = []pkg{
 		grafts: slices.Concat(
 			[]graft{
 				{caSource, filepath.Base(caSource.url), "cert.pem"},
-				{securitySource, "OSX/utilities/simulatecrash_assert.h", "requirements/security_utilities/simulatecrash_assert.h"},
+				{xnuSource, "EXTERNAL_HEADERS/CoreEntitlements", "include/CoreEntitlements"},
+				{securitySource, "trust/headers/SecAppleCorporateAnchors.h", "include/Security/SecAppleCorporateAnchors.h"},
+				{securitySource, "OSX/libsecurity_codesigning/lib/SecRequirementPrivLWCR.h", "include/Security/SecRequirementPrivLWCR.h"},
+				{securitySource, "OSX/libsecurity_codesigning/lib/SecCodeSignerRemote.h", "include/Security/SecCodeSignerRemote.h"},
+				{securitySource, "OSX/sec/Security/SecTrustStatusCodes.h", "include/Security/SecTrustStatusCodes.h"},
 				{securitySource, "OSX/include/security_keychain/TrustSettingsSchema.h", "include/Security/TrustSettingsSchema.h"},
 			},
 			// The sources of iOS's library, which use SecKey instead of CSSM.
@@ -30,7 +34,7 @@ var security = []pkg{
 				"SecAsn1Types.h", "SecAsn1Templates.h", "SecAsn1Coder.h", "secasn1t.h", "keyTemplates.h", "X509Templates.h", "nameTemplates.h"),
 		),
 		build: steps(
-			in("requirements", compileRequirements),
+			in("codesigning", compileCodeSigning),
 			in("smime", compileMessageSyntax),
 			func(b *builder, directory string, root string) error {
 				objects, err := filepath.Glob(filepath.Join(directory, "*/*.o"))
@@ -39,7 +43,7 @@ var security = []pkg{
 				}
 				return wrapper{
 					installName: publicFrameworks + "Security.framework/Versions/A/Security",
-					links:       []string{"libc++", "Foundation", "CoreFoundation"},
+					links:       []string{"libc++", "libbsm", "libsqlite3", "libCoreEntitlements", "Foundation", "CoreFoundation"},
 					cflags: []string{
 						"-Wno-deprecated-declarations", "-isystem", b.headers, "-isystem", filepath.Join(b.deps, "include"),
 						"-DSECURITY_ANCHORS=" + strconv.Quote(filepath.Join(directory, "cert.pem")),
@@ -56,14 +60,12 @@ var security = []pkg{
 		grafts: []graft{{xnuSource, "EXTERNAL_HEADERS", "include"}},
 		build: func(b *builder, directory string, root string) error {
 			flags := slices.Concat(ownSource, []string{
-				"-fobjc-arc", "-idirafter", "include", "-iquote", ".", "-iquote", b.system("frameworks/Security"),
+				"-fobjc-arc", "-idirafter", "include", "-iquote", ".",
 				"-framework", "CoreFoundation", "-framework", "Foundation", "-framework", "Security", "-lCoreEntitlements",
 			})
 			return steps(
 				compile("usr/bin/codesign", append(slices.Clone(flags),
-					"main.m", "display.m", "requirements.m", "timestamp.m", "tool.m", "trust.m", "verify.m",
-					"-isystem", filepath.Join(b.deps, "include"),
-					"-Wl,-load_hidden,"+filepath.Join(b.deps, "lib/libcrypto.a"), "-Wl,-dead_strip")...),
+					"main.m", "display.m", "identity.m", "tool.m", "verify.m", "-Wno-deprecated-declarations")...),
 				compile("usr/bin/derq", append(flags, "derq/main.m", "tool.m")...),
 			)(b, directory, root)
 		},
@@ -88,26 +90,42 @@ func compileObjects(flags []string, sources ...string) recipe {
 	}
 }
 
-// compileRequirements compiles the language of code requirements with its parser, the policies and the identity search
-// of macOS's library, none of which iOS's has.
-func compileRequirements(b *builder, directory string, root string) error {
+// compileCodeSigning compiles code signing, the encoder and decoder of signatures, the policies and the identity search of
+// macOS's library. iOS's library lacks some of it, and knows neither the bundles of macOS nor the container's files.
+func compileCodeSigning(b *builder, directory string, root string) error {
 	parser, err := filepath.Glob(filepath.Join(directory, "../OSX/libsecurity_codesigning/antlr2/src/*.cpp"))
 	if err != nil {
 		return err
 	}
-	return compileObjects(
-		[]string{
-			"-DSECURITY_REQUIREMENTS_ONLY", "-std=c++17", "-fvisibility=hidden", "-fvisibility-inlines-hidden",
-			"-Wno-vla-cxx-extension", "-I.", "-I../OSX/include", "-I../OSX/libsecurity_codesigning/antlr2",
-			"-I../OSX/libsecurity_codesigning/lib", "-I../OSX",
-		},
-		slices.Concat([]string{"api.cpp"},
+	const library, utilities = "../OSX/libsecurity_codesigning/lib", "../OSX/include/security_utilities"
+	flags := []string{
+		"-D__STDC_WANT_LIB_EXT1__=1", "-DDTRACE_PROBES_DISABLED=1", "-fvisibility=hidden", "-include", "exports.h",
+		"-I.", "-I../include", "-I../header_symlinks", "-I../header_symlinks/macOS", "-I" + library,
+		"-I../OSX/libsecurity_codesigning/antlr2", "-I../OSX/include", "-I../OSX",
+	}
+	cxx := append(slices.Clone(flags), "-std=gnu++17", "-fvisibility-inlines-hidden", "-Wno-vla-cxx-extension")
+	err = b.command(directory, nil, "dtrace", "-h", "-C", "-s", library+"/security_codesigning.d", "-o", "codesigning_dtrace.h")
+	if err != nil {
+		return err
+	}
+	return steps(
+		compileObjects(flags, library+"/cscdefs.c", "../OSX/include/security_asn1/oidsattr.c", "../OSX/sec/Security/SecTrustStatusCodes.c"),
+		compileObjects(cxx, slices.Concat(
 			common.Filter(parser, func(file string) bool { return filepath.Base(file) != "dll.cpp" }),
-			sourceFiles("../OSX/libsecurity_codesigning/lib", "antlrplugin RequirementLexer RequirementParser reqmaker drmaker reqdumper reqinterp reqreader requirement csutilities SecRequirement", ".cpp"),
+			sourceFiles(library, "antlrplugin RequirementLexer RequirementParser reqmaker drmaker reqdumper reqinterp reqreader reqparser requirement Requirements SecRequirement", ".cpp"),
+			sourceFiles(library, "csutilities cs cserror codedirectory cdbuilder sigblob resources dirscanner csdatabase codesign_alloc notarization legacydevid", ".cpp"),
+			sourceFiles(library, "diskrep bundlediskrep machorep filediskrep singlediskrep detachedrep diskimagerep encdiskimagerep slcrep kerneldiskrep", ".cpp"),
+			sourceFiles(library, "StaticCode Code SecStaticCode SecCode SecCodeHost cskernel csprocess", ".cpp"),
+			sourceFiles(library, "SecCodeSigner CodeSigner signer signerutils SecCodeSignerRemote CodeSignerRemote", ".cpp"),
 			sourceFiles("../OSX/libsecurity_keychain/lib", "SecIdentity SecPolicy IdentityCursor", ".cpp"),
-			sourceFiles("../OSX/include/security_utilities", "alloc errors cfutilities threading globalizer hashing unix++ blob", ".cpp"),
+			sourceFiles(utilities, "alloc errors cfclass cfmunge cfutilities threading globalizer hashing unix++ unixchild blob superblob macho++ endian dispatch logging sqlite++ dyldcache", ".cpp"),
 			sourceFiles("../OSX/include/security_cdsa_utilities", "cssmdata", ".cpp"),
-		)...,
+			[]string{"../OSX/utilities/entitlements.cpp"},
+		)...),
+		compileObjects(append(slices.Clone(cxx), "-D__ASSERT_MACROS_DEFINE_VERSIONS_WITHOUT_UNDERSCORES=1"),
+			sourceFiles("../OSX/libsecurity_cms/lib", "CMSDecoder CMSEncoder CMSUtils", ".cpp")...),
+		compileObjects(append(cxx, "-x", "objective-c++", "-fobjc-arc"),
+			utilities+"/seccfobject.cpp", library+"/LWCRHelper.mm", library+"/remotesigner.mm"),
 	)(b, directory, root)
 }
 
@@ -119,7 +137,7 @@ func compileMessageSyntax(b *builder, directory string, root string) error {
 		return err
 	}
 	flags := []string{
-		"-fvisibility=hidden", "-I.", "-I../include", "-I../requirements", "-I../OSX", "-I../OSX/include", "-I" + library,
+		"-fvisibility=hidden", "-I.", "-I../include", "-I../codesigning", "-I../OSX", "-I../OSX/include", "-I" + library,
 		"-I../OSX/include/security_asn1",
 	}
 	return steps(
@@ -134,7 +152,7 @@ func compileMessageSyntax(b *builder, directory string, root string) error {
 
 func buildSecurityTool(b *builder, directory string, root string) error {
 	return steps(
-		compileObjects([]string{"-std=c++17", "-I.", "-I../../include", "-I../../requirements", "-I../../OSX/include"},
+		compileObjects([]string{"-std=c++17", "-I.", "-I../../include", "-I../../codesigning", "-I../../OSX/include"},
 			"../../OSX/libsecurity_cdsa_utils/lib/cuPem.cpp", "../../OSX/include/security_utilities/simpleprefs.cpp",
 			"../../OSX/include/security_utilities/errors.cpp", "user_trust_enable.cpp"),
 		compile("usr/bin/security",

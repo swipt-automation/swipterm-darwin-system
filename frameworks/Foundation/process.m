@@ -19,7 +19,8 @@ void process_init(void) {
         [values addObject:@(argv[i]) ?: @""];
     }
     NSArray *arguments = [values copy];
-    NSArray<Class> *classes = @[ NSProcessInfo.class, object_getClass(process) ];
+    NSArray<Class> *classes =
+        [NSOrderedSet orderedSetWithObjects:NSProcessInfo.class, object_getClass(process), nil].array;
     for (NSString *name in @[ @"disableAutomaticTermination:", @"enableAutomaticTermination:" ]) {
         NSInteger delta = [name isEqual:@"disableAutomaticTermination:"] ? 1 : -1;
         hook_cluster(classes, NSSelectorFromString(name), false, ^id(IMP original) {
@@ -34,6 +35,13 @@ void process_init(void) {
     }
     hook_cluster(classes, @selector(arguments), false,
                  ^id(IMP original) { return ^NSArray *(id self) { return arguments; }; });
+    hook_cluster(classes, @selector(environment), false, ^id(IMP original) {
+        return ^NSDictionary *(id self) {
+            // The runner undoes the changes of host libraries first.
+            _NSGetEnviron();
+            return ((NSDictionary * (*)(id, SEL)) original)(self, @selector(environment));
+        };
+    });
     hook_cluster(classes, @selector(hostName), false, ^id(IMP original) {
         return ^NSString *(id self) {
             char name[256];

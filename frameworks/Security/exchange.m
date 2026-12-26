@@ -126,6 +126,9 @@ static X509 *externalCertificate(SecCertificateRef cert) {
 id itemObject(NSDictionary *record) {
     unsigned type = [record[@"class"] unsignedIntValue];
     NSData *data = record[@"data"];
+    if (!data) {
+        return nil;
+    }
     if (type == kSecCertificateItemClass) {
         return CFBridgingRelease(certificateFromData(data));
     }
@@ -142,6 +145,19 @@ id itemObject(NSDictionary *record) {
     return CFBridgingRelease(createKey(
         data, kind, type == kSecPrivateKeyItemClass ? Obj(kSecAttrKeyClassPrivate) : Obj(kSecAttrKeyClassPublic)));
 }
+
+static NSMutableDictionary *keyRecordAttributes(NSDictionary *values) {
+    uint32_t bits = [values[Obj(kSecAttrKeySizeInBits)] unsignedIntValue];
+    NSData *size = [NSData dataWithBytes:&bits length:sizeof(bits)];
+    NSMutableDictionary *attrs = [@{@"bsiz" : size, @"esiz" : size} mutableCopy];
+    attrs[@"type"] = [values[Obj(kSecAttrKeyType)] dataUsingEncoding:NSUTF8StringEncoding];
+    attrs[@"kcls"] = [values[Obj(kSecAttrKeyClass)] dataUsingEncoding:NSUTF8StringEncoding];
+    attrs[@"klbl"] = values[Obj(kSecAttrApplicationLabel)];
+    return attrs;
+}
+
+extern CFDataRef SecCertificateCopyPublicKeySHA1Digest(SecCertificateRef);
+extern CFDataRef SecCertificateGetSubjectKeyID(SecCertificateRef);
 
 OSStatus addSecurityObject(NSString *path, id object, id access, NSDictionary **result) {
     CFTypeID type = CFGetTypeID(Ref(CFTypeRef, object));
@@ -176,6 +192,8 @@ OSStatus addSecurityObject(NSString *path, id object, id access, NSDictionary **
         attrs[@"slnr"] = CFBridgingRelease(SecCertificateCopySerialNumberData(cert, NULL));
         attrs[@"issr"] = CFBridgingRelease(SecCertificateCopyNormalizedIssuerSequence(cert));
         attrs[@"subj"] = CFBridgingRelease(SecCertificateCopyNormalizedSubjectSequence(cert));
+        attrs[@"pkhh"] = CFBridgingRelease(SecCertificateCopyPublicKeySHA1Digest(cert));
+        attrs[@"skid"] = Obj(SecCertificateGetSubjectKeyID(cert));
     } else if (type == SecKeyGetTypeID()) {
         SecKeyRef key = Ref(SecKeyRef, object);
         NSDictionary *values = CFBridgingRelease(SecKeyCopyAttributes(key));
@@ -185,9 +203,7 @@ OSStatus addSecurityObject(NSString *path, id object, id access, NSDictionary **
         }
         kind = [values[Obj(kSecAttrKeyClass)] isEqual:Obj(kSecAttrKeyClassPrivate)] ? kSecPrivateKeyItemClass
                                                                                     : kSecPublicKeyItemClass;
-        attrs[@"type"] = [values[Obj(kSecAttrKeyType)] dataUsingEncoding:NSUTF8StringEncoding];
-        attrs[@"kcls"] = [values[Obj(kSecAttrKeyClass)] dataUsingEncoding:NSUTF8StringEncoding];
-        attrs[@"klbl"] = values[Obj(kSecAttrApplicationLabel)];
+        [attrs addEntriesFromDictionary:keyRecordAttributes(values)];
     } else {
         return errSecParam;
     }
@@ -541,6 +557,9 @@ SEC OSStatus SecItemExport(CFTypeRef input, SecExternalFormat format, SecItemImp
                 if (!itemAuthorized(record)) {
                     return errSecAuthFailed;
                 }
+                if (!record[@"data"]) {
+                    return errSecInteractionNotAllowed;
+                }
                 if (record[@"attrs"][@"flags"]) {
                     uint32 flags;
                     [record[@"attrs"][@"flags"] getBytes:&flags length:sizeof(flags)];
@@ -837,10 +856,7 @@ SEC OSStatus SecKeyCreatePair(SecKeychainRef chain, CSSM_ALGORITHMS algorithm, u
                 if (!bytes || !values) {
                     return errSecDataNotAvailable;
                 }
-                NSMutableDictionary *attrs = [NSMutableDictionary dictionary];
-                attrs[@"type"] = [values[Obj(kSecAttrKeyType)] dataUsingEncoding:NSUTF8StringEncoding];
-                attrs[@"kcls"] = [values[Obj(kSecAttrKeyClass)] dataUsingEncoding:NSUTF8StringEncoding];
-                attrs[@"klbl"] = values[Obj(kSecAttrApplicationLabel)];
+                NSMutableDictionary *attrs = keyRecordAttributes(values);
                 attrs[@"labl"] = [[Obj(access) firstObject][@"label"] dataUsingEncoding:NSUTF8StringEncoding];
                 attrs[@"usage"] = [NSData dataWithBytes:&usage length:sizeof(usage)];
                 attrs[@"flags"] = [NSData dataWithBytes:&flags length:sizeof(flags)];

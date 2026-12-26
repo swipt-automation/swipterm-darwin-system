@@ -34,6 +34,8 @@ var users = []user{
 	{"root", nil, 0, 0, "System Administrator", "/var/root", "/bin/sh"},
 	{"daemon", nil, 1, 1, "System Services", "/var/root", "/usr/bin/false"},
 	{"_sshd", []string{"sshd"}, 75, 75, "sshd Privilege separation", "/var/empty", "/usr/bin/false"},
+	// The packages of Xcode start daemons as this user.
+	{"_usbmuxd", nil, 213, 213, "iPhone OS Device Helper", "/var/db/lockdown", "/usr/bin/false"},
 	{"_nsurlsessiond", nil, 242, 242, "NSURLSession Daemon", "/var/db/nsurlsessiond", "/usr/bin/false"},
 }
 
@@ -53,6 +55,7 @@ var groups = []group{
 	{"_sshd", 75, "SSH Users", nil, nil},
 	{"admin", 80, "Administrators", []string{"root"}, nil},
 	{"_developer", 204, "Developer Tools", nil, []string{"admin"}},
+	{"_usbmuxd", 213, "iPhone OS Device Helper", nil, nil},
 	{"_nsurlsessiond", 242, "NSURLSession Daemon", nil, nil},
 }
 

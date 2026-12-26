@@ -2,11 +2,30 @@
 #include <dlfcn.h>
 #include "swipterm.h"
 
-// SymbolicationDT passes 0x2ff to keep the image name. OSAnalytics would otherwise classify
-// guest paths by the host's home and mount table, including iOS's separate /private/var volume.
-SWIPTERM_EXPORT NSString *CRCopySanitizedPath(NSString *path, unsigned) NS_RETURNS_RETAINED {
+// The flags of CRCopySanitizedPath on macOS 26C60. Its callers always ask for the other bits, one for each kind of name
+// to mask.
+enum {
+    NormalizePath = 0x100,
+    KeepFilename = 0x200,
+};
+
+static NSString *normalized(NSString *path) {
+    NSMutableArray<NSString *> *components = [NSMutableArray array];
+    for (NSString *component in [path componentsSeparatedByString:@"/"]) {
+        if ([component isEqualToString:@".."]) {
+            [components removeLastObject];
+        } else if (component.length && ![component isEqualToString:@"."]) {
+            [components addObject:component];
+        }
+    }
+    NSString *relative = [components componentsJoinedByString:@"/"];
+    return path.isAbsolutePath ? [@"/" stringByAppendingString:relative] : relative;
+}
+
+SWIPTERM_EXPORT NSString *CRCopySanitizedPath(NSString *path, unsigned flags) NS_RETURNS_RETAINED {
     static NSString *(*sanitize)(NSString *, NSDictionary *);
-    static NSDictionary *options;
+    static NSDictionary *location;
+    static NSString *keepOption;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         void *library =
@@ -20,17 +39,29 @@ SWIPTERM_EXPORT NSString *CRCopySanitizedPath(NSString *path, unsigned) NS_RETUR
         NSString *const *volume = (NSString *const *)dlsym(library, "OSASanitizeOptionMountedVolume");
         NSString *const *network = (NSString *const *)dlsym(library, "OSASanitizeOptionNetworkVolume");
         if (keep && home && volume && network) {
-            options = @{ *keep : @YES, *home : @NO, *volume : @NO, *network : @NO};
+            keepOption = *keep;
+            // OSAnalytics would classify guest paths by the host's home and mount table, including iOS's separate
+            // /private/var volume.
+            location = @{ *home : @NO, *volume : @NO, *network : @NO};
         }
     });
-    if (!sanitize || !options) {
+    if (!path || !sanitize || !location) {
         return nil;
+    }
+    if (flags & NormalizePath) {
+        path = normalized(path);
     }
     if ([path isEqualToString:@"/"]) {
         return @"/Volumes/VOLUME";
     }
+    BOOL keepFilename = (flags & KeepFilename) != 0;
+    NSMutableDictionary *options = [location mutableCopy];
+    options[keepOption] = @(keepFilename);
     if (![path hasSuffix:@"/"]) {
         return sanitize(path, options);
+    }
+    if (!keepFilename) {
+        return [sanitize(path, options) stringByAppendingString:@"/"];
     }
 
     // OSASanitizePath strips a trailing slash before identifying the filename. Keep the
