@@ -1,4 +1,4 @@
-.PHONY: all release clean fmt lint
+.PHONY: all release upload clean fmt lint
 
 CMAKE_VERSION := 4.5.2
 CMAKE_DIR := build/cmake-$(CMAKE_VERSION)
@@ -9,6 +9,9 @@ all:
 
 release: $(CMAKE_BIN)/cmake
 	PATH="$(CURDIR)/$(CMAKE_BIN):$$PATH" $(MAKE) all
+	$(MAKE) upload
+
+upload:
 	bash tools/release.sh
 
 $(CMAKE_BIN)/cmake:
