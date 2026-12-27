@@ -14,7 +14,7 @@ int main(int argc, char **argv) {
         NSError *error = nil;
         NSDictionary *result;
         if (argc == 2 && strcmp(command, "status") == 0) {
-            result = @{@"Server" : anisette_server(), @"Registered" : anisette_identity() ? @YES : @NO};
+            result = anisette_status(&error);
         } else if (argc == 2 && (strcmp(command, "headers") == 0 || strcmp(command, "renew") == 0)) {
             result = anisette_headers(strcmp(command, "renew") == 0, &error);
         } else if (argc == 3 && strcmp(command, "server") == 0) {

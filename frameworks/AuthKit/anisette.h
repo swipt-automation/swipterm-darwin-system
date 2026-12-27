@@ -11,5 +11,5 @@ NSDictionary<NSString *, NSString *> *anisette_identity(void);
 // Those headers and the ones that prove them. Registers the Mac with Apple if there is none yet or `renew` is set.
 NSDictionary<NSString *, NSString *> *anisette_headers(bool renew, NSError **error);
 
-NSString *anisette_server(void);
+NSDictionary *anisette_status(NSError **error);
 bool anisette_set_server(NSString *server, NSError **error);

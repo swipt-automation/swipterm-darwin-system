@@ -19,6 +19,7 @@ static NSDictionary *session_headers(bool renew) {
         NSLog(@"Unable to authenticate to Apple: %@", error.localizedDescription);
         return nil;
     }
+    headers[@"Connection"] = @"close";
     [headers addEntriesFromDictionary:[NSMutableURLRequest ak_clientTimeHeader]];
     [headers addEntriesFromDictionary:[NSMutableURLRequest ak_localeHeader]];
     [headers addEntriesFromDictionary:[NSMutableURLRequest ak_timeZoneHeader]];
@@ -93,6 +94,7 @@ static BOOL handle_response(id self, SEL command, NSHTTPURLResponse *response, N
 
 static NSString *(*original_identifier)(id, SEL);
 static NSString *(*original_description)(id, SEL);
+static NSString *(*original_serial)(id, SEL);
 
 static NSString *device_identifier(id self, SEL command) {
     return anisette_identity()[@"X-Mme-Device-Id"] ?: original_identifier(self, command);
@@ -100,6 +102,10 @@ static NSString *device_identifier(id self, SEL command) {
 
 static NSString *device_description(id self, SEL command) {
     return anisette_identity()[@"X-MMe-Client-Info"] ?: original_description(self, command);
+}
+
+static NSString *device_serial(id self, SEL command) {
+    return anisette_identity()[@"X-Apple-I-SRL-NO"] ?: original_serial(self, command);
 }
 
 __attribute__((constructor)) static void replace_methods(void) {
@@ -114,5 +120,6 @@ __attribute__((constructor)) static void replace_methods(void) {
     REPLACE(session, "handleResponse:forRequest:shouldRetry:", handle_response, original_handle);
     REPLACE(device, "uniqueDeviceIdentifier", device_identifier, original_identifier);
     REPLACE(device, "serverFriendlyDescription", device_description, original_description);
+    REPLACE(device, "serialNumber", device_serial, original_serial);
 #undef REPLACE
 }
