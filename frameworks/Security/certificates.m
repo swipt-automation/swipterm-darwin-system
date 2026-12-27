@@ -1,5 +1,5 @@
 #import "store.h"
-#include <Security/OIDs.h>
+#include <Security/oids.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
 

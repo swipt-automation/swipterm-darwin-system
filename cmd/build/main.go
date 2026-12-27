@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"log"
 	"os"
 	"os/exec"
@@ -38,7 +39,14 @@ type builder struct {
 }
 
 func main() {
-	err := run(os.Args[1:])
+	fetch := flag.String("fetch", "", "Fetch sources into the specified work directory and exit")
+	flag.Parse()
+	var err error
+	if *fetch != "" {
+		err = (&builder{work: *fetch}).fetchSources()
+	} else {
+		err = run(flag.Args())
+	}
 	if err != nil {
 		log.Fatal(err)
 	}
