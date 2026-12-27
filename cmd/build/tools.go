@@ -25,7 +25,7 @@ func buildToolSelector(b *builder, directory, root string) error {
 	var links []string
 	for _, group := range toolGroups {
 		fmt.Fprintf(&groups, "{%q, %q, %s, (const command[]){", group.name, group.formula, group.order)
-		for _, entry := range strings.Fields(group.commands) {
+		for entry := range strings.FieldsSeq(group.commands) {
 			name, target, alias := strings.Cut(entry, "=")
 			if !alias {
 				target = name

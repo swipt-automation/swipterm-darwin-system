@@ -47,27 +47,38 @@ var systemMountPoints = []string{
 	"System/Library/CoreServices/SystemVersionCompat.plist",
 }
 
-var systemSymlinks = map[string]string{
-	"etc":                   "private/etc",
-	"tmp":                   "private/tmp",
-	"var":                   "private/var",
-	"private/var/select/sh": "/bin/bash",
-	// macOS has a program here that executes the selected shell, which takes as long as another process.
-	"bin/sh":          "../private/var/select/sh",
-	"usr/bin/open":    "../local/bin/open",
-	"usr/bin/pbcopy":  "../local/bin/pbcopy",
-	"usr/bin/pbpaste": "../local/bin/pbpaste",
-	"System/Applications/Swipterm Browser.app/Contents/MacOS/open": "/usr/local/bin/open",
-	"System/Library/CoreServices/.SystemVersionPlatform.plist":     "SystemVersion.plist",
+var privateAliases = []string{"etc", "tmp", "var"}
+
+func systemSymlinks() map[string]string {
+	links := map[string]string{
+		// macOS has a program here that executes the selected shell, which takes as long as another process.
+		"bin/sh":                "/private/var/select/sh",
+		"private/var/select/sh": "/bin/bash",
+		"usr/bin/open":          "/usr/local/bin/open",
+		"usr/bin/pbcopy":        "/usr/local/bin/pbcopy",
+		"usr/bin/pbpaste":       "/usr/local/bin/pbpaste",
+		"System/Applications/Swipterm Browser.app/Contents/MacOS/open": "/usr/local/bin/open",
+		"System/Library/CoreServices/.SystemVersionPlatform.plist":     "SystemVersion.plist",
+	}
+	for _, name := range privateAliases {
+		links[name] = "/private/" + name
+	}
+	for name, sound := range alertSounds {
+		links["System/Library/Sounds/"+name+".aiff"] = "/" + uiSoundsPath + "/" + sound + ".caf"
+	}
 	// Xcode's optional system components live on the writable data volume.
-	"System/Library/PrivateFrameworks/AirTrafficHost.framework": "../../../Library/Apple/System/Library/PrivateFrameworks/AirTrafficHost.framework",
-	"System/Library/PrivateFrameworks/CryptexKitHost.framework": "../../../Library/Apple/System/Library/PrivateFrameworks/CryptexKitHost.framework",
-	"System/Library/PrivateFrameworks/DeviceLink.framework":     "../../../Library/Apple/System/Library/PrivateFrameworks/DeviceLink.framework",
-	"System/Library/PrivateFrameworks/Mercury.framework":        "../../../Library/Apple/System/Library/PrivateFrameworks/Mercury.framework",
-	"System/Library/PrivateFrameworks/MobileDevice.framework":   "../../../Library/Apple/System/Library/PrivateFrameworks/MobileDevice.framework",
-	"System/Library/PrivateFrameworks/RemotePairing.framework":  "../../../Library/Apple/System/Library/PrivateFrameworks/RemotePairing.framework",
-	"usr/bin/rvictl":     "../../Library/Apple/usr/bin/rvictl",
-	"usr/libexec/rpmuxd": "../../Library/Apple/usr/libexec/rpmuxd",
+	for _, name := range []string{
+		"System/Library/PrivateFrameworks/AirTrafficHost.framework",
+		"System/Library/PrivateFrameworks/CryptexKitHost.framework",
+		"System/Library/PrivateFrameworks/DeviceLink.framework",
+		"System/Library/PrivateFrameworks/Mercury.framework",
+		"System/Library/PrivateFrameworks/MobileDevice.framework",
+		"System/Library/PrivateFrameworks/RemotePairing.framework",
+		"usr/bin/rvictl", "usr/libexec/rpmuxd",
+	} {
+		links[name] = "/Library/Apple/" + name
+	}
+	return links
 }
 
 // The alert sounds of macOS, each by the nearest among the sounds of iOS, which the runtime mounts at uiSoundsPath.
@@ -172,15 +183,8 @@ func (b *builder) writeSystem() error {
 			return err
 		}
 	}
-	for name, target := range systemSymlinks {
-		name = systemPath(name)
-		err = s.symlink(name, target)
-		if err != nil {
-			return err
-		}
-	}
-	for name, sound := range alertSounds {
-		err = s.symlink("System/Library/Sounds/"+name+".aiff", "/"+uiSoundsPath+"/"+sound+".caf")
+	for name, target := range systemSymlinks() {
+		err = s.symlink(systemPath(name), target)
 		if err != nil {
 			return err
 		}
@@ -225,6 +229,16 @@ func (s *system) add(name string, e *entry) error {
 		}
 		return E.New("conflicting path ", name)
 	}
+	// RootHide's dpkg prefixes absolute link targets with the jailbreak root. Template links
+	// are resolved from their location on the mounted data volume.
+	if e.header.Typeflag == tar.TypeSymlink && path.IsAbs(e.header.Linkname) {
+		guest := "/" + strings.TrimPrefix(name, templateRoot+"/")
+		target, err := filepath.Rel(path.Dir(guest), e.header.Linkname)
+		if err != nil {
+			return E.Cause(err, "make link relative at ", guest)
+		}
+		e.header.Linkname = target
+	}
 	parent := path.Dir(name)
 	if parent != "." {
 		err := s.directory(parent)
@@ -250,7 +264,7 @@ func (s *system) symlink(name string, target string) error {
 
 // systemPath places an installed path: what is below Library/ and private/ belongs to the data volume template.
 func systemPath(name string) string {
-	for _, directory := range []string{"etc", "tmp", "var"} {
+	for _, directory := range privateAliases {
 		if strings.HasPrefix(name, directory+"/") {
 			name = "private/" + name
 		}
