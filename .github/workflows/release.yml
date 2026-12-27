@@ -1,8 +1,6 @@
 name: Release
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -14,7 +12,7 @@ concurrency:
 
 jobs:
   release:
-    runs-on: ubuntu-24.04-arm
+    runs-on: macos-latest
     timeout-minutes: 120
     steps:
       - name: Checkout
@@ -25,40 +23,25 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Prepare sources and build tool
+      - name: Select Xcode
         run: |
-          mkdir -p build/cmake
-          curl -fsSL --retry 3 https://github.com/Kitware/CMake/releases/download/v4.5.2/cmake-4.5.2-macos-universal.tar.gz -o build/cmake.tar.gz
-          echo '55d0cc30ab949dfa074a84cce5b90b45554ed035e032cd6470bc8dae09e86778  build/cmake.tar.gz' | sha256sum -c
-          tar -xzf build/cmake.tar.gz -C build/cmake --strip-components=1
-          go run ./cmd/build -fetch build/system
-          GOOS=darwin GOARCH=arm64 go build -o build/build-system ./cmd/build
+          XCODE=$(
+            for app in /Applications/Xcode*.app; do
+              [ -L "$app" ] && continue
+              [[ "$(plutil -extract licenseType raw "$app/Contents/Resources/LicenseInfo.plist")" == *Beta* ]] && continue
+              printf '%s\t%s\n' "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/version.plist")" "$app"
+            done | sort -V | tail -1 | cut -f 2
+          )
+          if [ -z "$XCODE" ]; then
+            echo "no stable Xcode found" >&2
+            exit 1
+          fi
+          sudo xcode-select --switch "$XCODE"
 
-      - name: Build
-        uses: owngoal-dev/xcodebuild-linux-action-arm64@9330dd25b2eff6801d138036dacbc00ae6a6e3cd
-        with:
-          toolchain-sha256: c04a30720cd197c880d288b67346fccc023b634e8106d0053c4f115c22db745d
-          toolchain-extras-asset: ''
-          enable-network: 'false'
-          timeout: '6300'
-          command: |
-            set -e
-            export PATH="$PWD/build/cmake/CMake.app/Contents/bin:$PATH"
-            ln -s "$PWD/build/system" "$HOME/Library/Caches/swipterm-darwin-system"
-            ./build/build-system
-
-      - name: Publish
+      - name: Release
         run: |
-          DAY=$(date -u +%Y%m%d)
-          LATEST=$(git ls-remote --tags --refs origin "refs/tags/0.1.$DAY*" | sed 's|.*\.||' | sort | tail -1)
-          VERSION=0.1.$((${LATEST:-${DAY}00} + 1))
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          cp LICENSE README.md build/SwiptermDarwinSystem/
-          export GIT_INDEX_FILE="$RUNNER_TEMP/SwiptermDarwinSystem.index"
-          git --work-tree=build/SwiptermDarwinSystem add --force .gitattributes LICENSE README.md Package.swift Sources
-          PACKAGE=$(git commit-tree "$(git write-tree)" -p "$GITHUB_SHA" -m "Release SwiptermDarwinSystem $VERSION")
-          git push origin "$PACKAGE:refs/tags/$VERSION"
-          gh release create "$VERSION" --verify-tag --title "$VERSION" --notes "SwiptermDarwinSystem $(git rev-parse --short HEAD)"
+          make release
         env:
           GH_TOKEN: ${{ github.token }}
