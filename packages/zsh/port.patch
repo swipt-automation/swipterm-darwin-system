@@ -1,0 +1,9 @@
+--- a/zsh/Src/compat.c
++++ b/zsh/Src/compat.c
+@@ -738,5 +738,5 @@
+ /**/
+ #ifdef ENABLE_UNICODE9
+-#include "./wcwidth9.h"
++#include "wcwidth9.h"
+
+ /**/

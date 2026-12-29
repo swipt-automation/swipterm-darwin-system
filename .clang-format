@@ -1,0 +1,11 @@
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 120
+InsertBraces: true
+AllowShortFunctionsOnASingleLine: Empty
+AllowShortBlocksOnASingleLine: Empty
+ObjCSpaceAfterProperty: false
+ObjCBlockIndentWidth: 4
+SortIncludes: Never
+InsertNewlineAtEOF: true
+SeparateDefinitionBlocks: Always

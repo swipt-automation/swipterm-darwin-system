@@ -1,0 +1,31 @@
+--- a/ifconfig.tproj/ifconfig.c
++++ b/ifconfig.tproj/ifconfig.c
+@@ -1140,4 +1139,0 @@
+-			} else if (strcmp(*argv, "iod") == 0) {
+-				p->ifnetem_model = IF_NETEM_MODEL_IOD;
+-			} else if (strcmp(*argv, "fpd") == 0) {
+-				p->ifnetem_model = IF_NETEM_MODEL_FPD;
+@@ -1299,6 +1294,0 @@
+-			break;
+-		case IF_NETEM_MODEL_IOD:
+-			return ("In-order delivery");
+-			break;
+-		case IF_NETEM_MODEL_FPD:
+-			return ("Fast packet delivery");
+--- a/netstat.tproj/if.c
++++ b/netstat.tproj/if.c
+@@ -79 +78,0 @@
+-#include <skywalk/os_channel.h>
+--- a/ping.tproj/ping.c
++++ b/ping.tproj/ping.c
+@@ -314,4 +314 @@
+-	if (getuid())
+-		s = socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP);
+-	else
+-		s = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
++	s = socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP);
+--- a/ping6.tproj/ping6.c
++++ b/ping6.tproj/ping6.c
+@@ -836 +836 @@
+-	res->ai_socktype = getuid() ? SOCK_DGRAM : SOCK_RAW;
++	res->ai_socktype = SOCK_DGRAM;

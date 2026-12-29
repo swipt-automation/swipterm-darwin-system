@@ -1,0 +1,22 @@
+--- a/curl/configure
++++ b/curl/configure
+@@ -21774,7 +21774,7 @@
+     if test "x$build_for_macos" != xno; then
+       { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: yes" >&5
+ printf "%s\n" "yes" >&6; }
+-      LDFLAGS="$LDFLAGS -framework CoreFoundation -framework CoreServices -framework SystemConfiguration"
++      
+     else
+       { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: no" >&5
+ printf "%s\n" "no" >&6; }
+--- a/curl/lib/curl_setup.h
++++ b/curl/lib/curl_setup.h
+@@ -310,7 +310,7 @@
+ #define USE_RESOLVE_ON_IPS 1
+ #  if TARGET_OS_MAC && !(defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE) && \
+      defined(ENABLE_IPV6)
+-#    define CURL_MACOS_CALL_COPYPROXIES 1
++
+ #  endif
+ #endif
+ 

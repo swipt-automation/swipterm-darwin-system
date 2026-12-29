@@ -1,0 +1,74 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version (defaults to next 0.1.YYYYMMDDNN)
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  release:
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Resolve Release
+        id: resolve
+        run: make resolve_release >> "$GITHUB_OUTPUT"
+        env:
+          VERSION: ${{ inputs.version }}
+
+      - name: Select Xcode
+        if: steps.resolve.outputs.BINARY_EXISTS != 'true'
+        id: xcode
+        run: |
+          XCODE=$(
+            for app in /Applications/Xcode*.app; do
+              [ -L "$app" ] && continue
+              [[ "$(plutil -extract licenseType raw "$app/Contents/Resources/LicenseInfo.plist")" == *Beta* ]] && continue
+              printf '%s\t%s\n' "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/version.plist")" "$app"
+            done | sort -V | tail -1 | cut -f 2
+          )
+          if [ -z "$XCODE" ]; then
+            echo "no stable Xcode found" >&2
+            exit 1
+          fi
+          sudo xcode-select --switch "$XCODE"
+          echo "build=$(plutil -extract ProductBuildVersion raw "$XCODE/Contents/version.plist")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache compilation
+        if: steps.resolve.outputs.BINARY_EXISTS != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/swipterm-darwin-system/CompilationCache
+          key: cas-${{ runner.arch }}-${{ steps.xcode.outputs.build }}-${{ github.sha }}
+          restore-keys: cas-${{ runner.arch }}-${{ steps.xcode.outputs.build }}-
+
+      - name: Release
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          make release
+        env:
+          VERSION: ${{ steps.resolve.outputs.VERSION }}
+          BINARY_TAG: ${{ steps.resolve.outputs.BINARY_TAG }}
+          BINARY_EXISTS: ${{ steps.resolve.outputs.BINARY_EXISTS }}

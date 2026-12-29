@@ -1,0 +1,13 @@
+--- a/libarchive/archive_read_support_format_zip.c
++++ b/libarchive/archive_read_support_format_zip.c
+@@ -1336,6 +1336,10 @@
+ 
+ 	if (archive_entry_copy_pathname_l(entry,
+ 	    h, filename_length, sconv) != 0) {
++		/* The name as it is beats no name at all, as for symlinks. */
++		if (errno != ENOMEM && sconv == zip->sconv_utf8)
++			archive_entry_copy_pathname_l(entry, h,
++			    filename_length, NULL);
+ 		if (errno == ENOMEM) {
+ 			archive_set_error(&a->archive, ENOMEM,
+ 			    "Can't allocate memory for Pathname");

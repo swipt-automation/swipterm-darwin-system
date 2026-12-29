@@ -1,0 +1,20 @@
+--- a/bash-3.2/conftypes.h
++++ b/bash-3.2/conftypes.h
+@@ -37,6 +37,8 @@
+ #    define HOSTTYPE "x86_64"
+ #  elif defined(__i386__)
+ #    define HOSTTYPE "i386"
++#  elif defined(__arm64__)
++#    define HOSTTYPE "arm64"
+ #  elif defined(__arm__)
+ #    define HOSTTYPE "arm"
+ #  else
+@@ -46,7 +48,7 @@
+ #ifdef CONF_OSTYPE
+ #  define OSTYPE CONF_OSTYPE
+ #else
+-#include "ostype.h"
++#define OSTYPE "darwin"
+ #endif
+ #  define VENDOR CONF_VENDOR
+ 

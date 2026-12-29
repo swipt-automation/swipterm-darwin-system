@@ -1,0 +1,12 @@
+[submodule "sources/Security"]
+	path = sources/Security
+	url = https://github.com/swipt-automation/swipterm-security.git
+	shallow = true
+[submodule "sources/DSTools"]
+	path = sources/DSTools
+	url = https://github.com/swipt-automation/swipterm-dstools.git
+	shallow = true
+[submodule "sources/foundation_cmds"]
+	path = sources/foundation_cmds
+	url = https://github.com/swipt-automation/swipterm-foundation_cmds.git
+	shallow = true
