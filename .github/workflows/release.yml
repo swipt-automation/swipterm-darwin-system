@@ -54,12 +54,16 @@ jobs:
           fi
           sudo xcode-select --switch "$XCODE"
           echo "build=$(plutil -extract ProductBuildVersion raw "$XCODE/Contents/version.plist")" >> "$GITHUB_OUTPUT"
+          echo "cache=$(getconf DARWIN_USER_CACHE_DIR)" >> "$GITHUB_OUTPUT"
 
       - name: Cache compilation
         if: steps.resolve.outputs.BINARY_EXISTS != 'true'
         uses: actions/cache@v4
         with:
-          path: ~/Library/Caches/swipterm-darwin-system/CompilationCache
+          path: |
+            ${{ steps.xcode.outputs.cache }}llvm.cas.builtin.default
+            ${{ steps.xcode.outputs.cache }}com.apple.DeveloperTools/*/Xcode/CompilationCache.noindex
+            ~/Library/Developer/Xcode/DerivedData/CompilationCache.noindex
           key: cas-${{ runner.arch }}-${{ steps.xcode.outputs.build }}-${{ github.sha }}
           restore-keys: cas-${{ runner.arch }}-${{ steps.xcode.outputs.build }}-
 

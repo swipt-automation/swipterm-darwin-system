@@ -30,7 +30,6 @@ type builder struct {
 	sdk        string
 	hostSDK    string
 	cc         string
-	cache      string
 	jobs       string
 	epoch      int64
 	headers    string
@@ -137,7 +136,6 @@ func newBuilder() (*builder, error) {
 	b := &builder{
 		repository: repository,
 		work:       work,
-		cache:      filepath.Join(work, "CompilationCache"),
 		jobs:       strconv.Itoa(runtime.NumCPU()),
 		headers:    filepath.Join(work, "include"),
 		deps:       filepath.Join(work, "deps"),
@@ -161,7 +159,7 @@ func newBuilder() (*builder, error) {
 	b.cflags = []string{
 		"-arch", "arm64", "-mcpu=" + hostCPU, "-isysroot", b.sdk, "-mmacosx-version-min=" + deploymentTarget,
 		"-Os", "-ffile-prefix-map=" + work + "=.",
-		"-fdepscan=inline", "-Xclang", "-fcas-path", "-Xclang", filepath.Join(b.cache, "builtin"),
+		"-fdepscan=inline",
 	}
 	home, _ := os.UserHomeDir()
 	b.env = []string{
@@ -175,6 +173,11 @@ func newBuilder() (*builder, error) {
 		"ZERO_AR_DATE=1",
 		"SOURCE_DATE_EPOCH=" + strconv.FormatInt(b.epoch, 10),
 		"PKG_CONFIG_LIBDIR=" + filepath.Join(b.deps, "lib", "pkgconfig"),
+	}
+	for _, key := range []string{"CLANG_MODULE_CACHE_PATH", "LLVM_CACHE_CAS_PATH"} {
+		if value := os.Getenv(key); value != "" {
+			b.env = append(b.env, key+"="+value)
+		}
 	}
 	return b, nil
 }

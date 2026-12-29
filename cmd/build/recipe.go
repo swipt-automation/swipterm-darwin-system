@@ -2,6 +2,8 @@ package main
 
 import (
 	"os"
+	"os/exec"
+	osuser "os/user"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -76,8 +78,6 @@ func (b *builder) writeXcodeConfiguration() error {
 		"ARCHS = arm64",
 		"ONLY_ACTIVE_ARCH = NO",
 		"COMPILATION_CACHE_ENABLE_CACHING = YES",
-		"COMPILATION_CACHE_CAS_PATH = " + b.cache,
-		"COMPILATION_CACHE_LIMIT_SIZE = 2G",
 		"MACOSX_DEPLOYMENT_TARGET = " + deploymentTarget,
 		"GCC_TREAT_WARNINGS_AS_ERRORS = NO",
 		"CODE_SIGN_IDENTITY = -",
@@ -153,15 +153,35 @@ func library(installName string, arguments ...string) recipe {
 	}
 }
 
+func xcodeCompilationCache() (string, error) {
+	if cache := os.Getenv("LLVM_CACHE_CAS_PATH"); cache != "" {
+		return cache, nil
+	}
+	content, _ := exec.Command("defaults", "read", "com.apple.dt.Xcode", "IDECustomDerivedDataLocation").Output()
+	derivedData := strings.TrimSpace(string(content))
+	if !filepath.IsAbs(derivedData) {
+		current, err := osuser.Current()
+		if err != nil {
+			return "", err
+		}
+		derivedData = filepath.Join(current.HomeDir, "Library/Developer/Xcode/DerivedData")
+	}
+	return filepath.Join(derivedData, "CompilationCache.noindex", "builtin"), nil
+}
+
 func (b *builder) swiftc(directory string, output string, arguments ...string) error {
 	err := os.MkdirAll(filepath.Dir(output), 0o755)
+	if err != nil {
+		return err
+	}
+	cache, err := xcodeCompilationCache()
 	if err != nil {
 		return err
 	}
 	return b.command(directory, nil, "xcrun", slices.Concat([]string{
 		"--sdk", "macosx", "swiftc", "-target", "arm64-apple-macos" + deploymentTarget, "-target-cpu", hostCPU,
 		"-O", "-whole-module-optimization", "-no-stdlib-rpath",
-		"-explicit-module-build", "-cache-compile-job", "-cas-path", filepath.Join(b.cache, "builtin"),
+		"-explicit-module-build", "-cache-compile-job", "-cas-path", cache,
 		// The coroutine frame allocator of Swift 6.2 is missing from the Swift runtimes of the supported hosts.
 		"-Xfrontend", "-disable-emit-type-malloc-for-coro-frame",
 		"-file-compilation-dir", ".", "-debug-prefix-map", directory + "=.", "-o", output,
