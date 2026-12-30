@@ -3,6 +3,7 @@
 #import <Security/Security.h>
 #include <fcntl.h>
 #include <libproc.h>
+#include <mach/mach.h>
 #include <mach-o/utils.h>
 #include <sys/file.h>
 #include <unistd.h>
@@ -16,6 +17,7 @@ LS_KEY(ApplicationBackgroundOnlyType, "BackgroundOnly");
 LS_KEY(ApplicationForegroundType, "Foreground");
 LS_KEY(ApplicationType, "ApplicationType");
 LS_KEY(ApplicationUIElementType, "UIElement");
+LS_KEY(AuditToken, "LSAuditToken");
 LS_KEY(BundleIdentifierLowerCase, "BundleIdentifierLowerCase");
 LS_KEY(BundlePath, "LSBundlePath");
 LS_KEY(DataContainerPersonalityIcon, "icon");
@@ -208,7 +210,19 @@ static BOOL supports(NSDictionary *info, NSString *scheme, NSString *uti, NSStri
                 return YES;
             }
         }
-        if (uti && [entry[@"LSItemContentTypes"] containsObject:uti]) {
+        for (NSString *candidate in entry[@"LSItemContentTypes"]) {
+            if (uti && UTTypeConformsTo((__bridge CFStringRef)uti, (__bridge CFStringRef)candidate)) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+// Whether it names the type itself, rather than one that the type conforms to.
+static BOOL names_type(NSDictionary *info, NSString *uti) {
+    for (NSDictionary *entry in info[@"CFBundleDocumentTypes"]) {
+        if ([entry[@"LSItemContentTypes"] containsObject:uti]) {
             return YES;
         }
     }
@@ -222,12 +236,14 @@ static NSArray *identifiers(NSString *scheme, NSString *uti, LSRolesMask roles) 
     if (preferred) {
         [result addObject:preferred];
     }
+    NSMutableArray *general = [NSMutableArray array];
     for (NSString *path in applications()) {
         NSDictionary *info = info_for(path);
         if (info[@"CFBundleIdentifier"] && supports(info, scheme, uti, nil, roles)) {
-            [result addObject:info[@"CFBundleIdentifier"]];
+            [uti && !names_type(info, uti) ? general : (id)result addObject:info[@"CFBundleIdentifier"]];
         }
     }
+    [result addObjectsFromArray:general];
     return result.array;
 }
 
@@ -363,6 +379,18 @@ SWIPTERM_EXPORT OSStatus LSCopyItemInfoForURL(CFURLRef ref, LSRequestedInfo requ
     return noErr;
 }
 
+static NSData *audit_token_of(pid_t pid) {
+    mach_port_t task;
+    if (task_name_for_pid(mach_task_self(), pid, &task) != KERN_SUCCESS) {
+        return nil;
+    }
+    audit_token_t token;
+    mach_msg_type_number_t count = TASK_AUDIT_TOKEN_COUNT;
+    kern_return_t result = task_info(task, TASK_AUDIT_TOKEN, (task_info_t)&token, &count);
+    mach_port_deallocate(mach_task_self(), task);
+    return result == KERN_SUCCESS ? [NSData dataWithBytes:&token length:sizeof(token)] : nil;
+}
+
 // Nil for a process that is not the executable of an application, as command line tools inside of one.
 static NSDictionary *running_info(pid_t pid) {
     char executable[PROC_PIDPATHINFO_MAXSIZE];
@@ -387,6 +415,7 @@ static NSDictionary *running_info(pid_t pid) {
                                                                    : _kLSApplicationForegroundTypeKey;
     info[(__bridge NSString *)_kLSPIDKey] = @(pid);
     info[(__bridge NSString *)_kLSASNKey] = @(pid);
+    info[(__bridge NSString *)_kLSAuditTokenKey] = audit_token_of(pid);
     info[(__bridge NSString *)_kLSBundlePathKey] = bundle;
     info[(__bridge NSString *)_kLSExecutablePathKey] = path;
     info[(__bridge NSString *)_kLSDisplayNameKey] = name;
@@ -429,6 +458,13 @@ SWIPTERM_EXPORT CFTypeRef _LSASNCreate(CFAllocatorRef allocator, uint32_t high, 
 
 SWIPTERM_EXPORT CFTypeRef _LSASNCreateWithPid(CFAllocatorRef allocator, pid_t pid) {
     return _LSASNCreate(allocator, 0, pid);
+}
+
+SWIPTERM_EXPORT CFTypeRef _LSCopyLSASNForAuditToken(int session, audit_token_t token) {
+    (void)session;
+    // What audit_token_to_pid(3) takes from a token.
+    pid_t pid = (pid_t)token.val[5];
+    return running_info(pid) ? _LSASNCreateWithPid(nullptr, pid) : nullptr;
 }
 
 SWIPTERM_EXPORT void _LSASNExtractHighAndLowParts(CFTypeRef asn, uint32_t *high, uint32_t *low) {
@@ -543,7 +579,7 @@ SWIPTERM_EXPORT OSStatus LSOpenFromURLSpec(const LSLaunchURLSpec *spec, CFURLRef
     }
     NSError *error = nil;
     if (open_urls(items, app, nil, &error) < 0) {
-        return (OSStatus)error.code;
+        return error && error.code ? (OSStatus)error.code : kLSUnknownErr;
     }
     if (out) {
         *out = (__bridge_retained CFURLRef)app;
@@ -587,7 +623,7 @@ SWIPTERM_EXPORT OSStatus LSOpenURLsWithRole(CFArrayRef urls, LSRolesMask roles, 
     NSError *error = nil;
     pid_t pid = open_urls(items, app, options, &error);
     if (pid < 0) {
-        return (OSStatus)error.code;
+        return error && error.code ? (OSStatus)error.code : kLSUnknownErr;
     }
     for (CFIndex i = 0; psns && i < count && i < (CFIndex)items.count; i++) {
         psns[i] = (ProcessSerialNumber){0, (UInt32)pid};
