@@ -32,7 +32,6 @@ type frameworkPlatform struct {
 	minimumVersionKey string
 	minimumVersion    string
 	versioned         bool
-	includeImage      bool
 }
 
 var frameworkPlatforms = []frameworkPlatform{
@@ -44,22 +43,12 @@ var frameworkPlatforms = []frameworkPlatform{
 		minimumVersionKey: "LSMinimumSystemVersion",
 		minimumVersion:    macOSVersion,
 		versioned:         true,
-		includeImage:      true,
 	},
 	{
 		sdk:               "iphoneos",
 		target:            "arm64-apple-ios" + iosVersion,
 		slice:             "ios-arm64",
 		bundlePlatform:    "iPhoneOS",
-		minimumVersionKey: "MinimumOSVersion",
-		minimumVersion:    iosVersion,
-		includeImage:      true,
-	},
-	{
-		sdk:               "iphonesimulator",
-		target:            "arm64-apple-ios" + iosVersion + "-simulator",
-		slice:             "ios-arm64-simulator",
-		bundlePlatform:    "iPhoneSimulator",
 		minimumVersionKey: "MinimumOSVersion",
 		minimumVersion:    iosVersion,
 	},
@@ -261,19 +250,14 @@ func (b *builder) buildFrameworkSlice(clang string, libtool string, stage string
 		return "", err
 	}
 
-	if platform.includeImage {
-		destination := filepath.Join(resources, imageFilename)
-		if exec.Command("cp", "-c", imagePath, destination).Run() != nil {
-			err = tool.CopyFile(imagePath, destination, 0o644)
-			if err != nil {
-				return "", err
-			}
-		} else {
-			err = os.Chmod(destination, 0o644)
-			if err != nil {
-				return "", err
-			}
-		}
+	destination := filepath.Join(resources, imageFilename)
+	if exec.Command("cp", "-c", imagePath, destination).Run() != nil {
+		err = tool.CopyFile(imagePath, destination, 0o644)
+	} else {
+		err = os.Chmod(destination, 0o644)
+	}
+	if err != nil {
+		return "", err
 	}
 
 	if platform.versioned {
