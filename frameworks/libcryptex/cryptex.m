@@ -2,6 +2,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 // Cryptexes of the container are directories that storaged mounts. storaged checks them against their build manifests
@@ -10,6 +11,7 @@
 @property(copy) NSString *directory;
 @property(copy) NSString *variant;
 @property(copy) NSString *mount;
+@property(copy) NSData *mountPath;
 @property(copy) NSData *digest;
 @end
 
@@ -61,11 +63,12 @@ static id component_request(SwiptermComponent *component, NSString *operation, B
     NSMutableDictionary *request = [@{@"operation" : operation, @"force" : @(force)} mutableCopy];
     request[@"directory"] = component.directory;
     request[@"variant"] = component.variant;
+    request[@"digest"] = component.digest;
     return storage_request(request, nil, error);
 }
 
 SWIPTERM_EXPORT int cryptex_bundle_copy_cryptex_for_chip(NSString *bundle, const void *chip, const char *variant,
-                                                         SwiptermComponent *__strong *result) {
+                                                         void **result) {
     if (!chip || !result) {
         return EINVAL;
     }
@@ -94,7 +97,7 @@ SWIPTERM_EXPORT int cryptex_bundle_copy_cryptex_for_chip(NSString *bundle, const
     if (!component_request(component, @"component.resolve", NO, &error)) {
         return (int)error.code ?: EIO;
     }
-    *result = component;
+    *result = (__bridge_retained void *)component;
     return 0;
 }
 
@@ -136,15 +139,56 @@ SWIPTERM_EXPORT int cryptex_fcopy_personalized_manifest(SwiptermComponent *compo
                                                               format:NSPropertyListXMLFormat_v1_0
                                                              options:0
                                                                error:NULL];
-    ssize_t count = write(fd, data.bytes, data.length);
-    return count < 0 ? errno : (size_t)count == data.length ? 0 : EIO;
+    if (!data) {
+        return EIO;
+    }
+    for (size_t done = 0; done < data.length;) {
+        ssize_t count = write(fd, (const char *)data.bytes + done, data.length - done);
+        if (count < 0 && errno == EINTR) {
+            continue;
+        }
+        if (count <= 0) {
+            return count < 0 ? errno : EIO;
+        }
+        done += (size_t)count;
+    }
+    return 0;
 }
 
 SWIPTERM_EXPORT int cryptex_attach_personalized_manifest(SwiptermComponent *component, int fd) {
-    (void)component;
-    char byte;
-    ssize_t count = pread(fd, &byte, sizeof(byte), 0);
-    return count < 0 ? errno : count ? 0 : EINVAL;
+    if (component.digest) {
+        return EEXIST;
+    }
+    struct stat info;
+    if (fstat(fd, &info)) {
+        return errno;
+    }
+    if (!S_ISREG(info.st_mode) || info.st_size <= 0 || info.st_size > (1 << 20)) {
+        return EINVAL;
+    }
+    NSMutableData *data = [NSMutableData dataWithLength:(NSUInteger)info.st_size];
+    size_t done = 0;
+    while (done < data.length) {
+        ssize_t count = pread(fd, (char *)data.mutableBytes + done, data.length - done, (off_t)done);
+        if (count < 0 && errno == EINTR) {
+            continue;
+        }
+        if (count < 0) {
+            return errno;
+        }
+        if (count == 0) {
+            break;
+        }
+        done += (size_t)count;
+    }
+    data.length = done;
+    NSDictionary *manifest = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:NULL];
+    NSData *digest = [manifest isKindOfClass:NSDictionary.class] ? manifest[@"SwiptermComponent"] : nil;
+    if (![digest isKindOfClass:NSData.class]) {
+        return EINVAL;
+    }
+    component.digest = digest;
+    return 0;
 }
 
 SWIPTERM_EXPORT bool cryptex_mount(SwiptermComponent *component, SwiptermComponentAttributes *attributes,
@@ -155,8 +199,10 @@ SWIPTERM_EXPORT bool cryptex_mount(SwiptermComponent *component, SwiptermCompone
     if (!component.mount) {
         return failure(error, cause);
     }
+    const char *fsr = component.mount.fileSystemRepresentation;
+    component.mountPath = [NSData dataWithBytes:fsr length:strlen(fsr) + 1];
     if (path) {
-        *path = component.mount.fileSystemRepresentation;
+        *path = component.mountPath.bytes;
     }
     return true;
 }
