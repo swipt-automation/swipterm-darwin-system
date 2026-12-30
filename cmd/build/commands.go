@@ -285,6 +285,21 @@ var commands = []pkg{
 		ship:  []string{"usr/bin/productbuild"},
 	},
 	{
+		name:  "pkgbuild",
+		build: buildPackageBuilder,
+		ship:  []string{"usr/bin/pkgbuild"},
+	},
+	{
+		name:  "productsign",
+		build: buildProductSigner,
+		ship:  []string{"usr/bin/productsign"},
+	},
+	{
+		name:  "installer",
+		build: buildInstaller,
+		ship:  []string{"usr/sbin/installer"},
+	},
+	{
 		name:   "rsync",
 		source: appleSource("rsync-184"),
 		build:  xcode("rsync", []string{"openrsync"}),
@@ -761,4 +776,46 @@ func buildProductBuild(b *builder, directory string, root string) error {
 	return compileArchiver("usr/bin/productbuild", append(arguments,
 		filepath.Join(b.system("frameworks/PackageKit"), "payload.c"), "main.m", "archive.m", "component.m", "distribution.m",
 		"flat_package.m", "product.m", "signature.m", "xml.m")...)(b, directory, root)
+}
+
+func buildPackageBuilder(b *builder, directory string, root string) error {
+	arguments, err := packageWriter(b)
+	if err != nil {
+		return err
+	}
+	for _, source := range []string{"package.m", "payload.c", "signature.c"} {
+		arguments = append(arguments, filepath.Join(b.system("frameworks/PackageKit"), source))
+	}
+	for _, source := range []string{"signature.m", "xml.m"} {
+		arguments = append(arguments, filepath.Join(b.system("packages/productbuild"), source))
+	}
+	return compileArchiver("usr/bin/pkgbuild", append(arguments, "-iquote", b.system("packages"), "main.m", "components.m", "package_info.m")...)(b, directory, root)
+}
+
+func buildProductSigner(b *builder, directory string, root string) error {
+	arguments, err := packageWriter(b)
+	if err != nil {
+		return err
+	}
+	return compileArchiver("usr/bin/productsign", append(arguments, "-iquote", b.system("packages"),
+		filepath.Join(b.system("packages/productbuild"), "signature.m"), "main.m")...)(b, directory, root)
+}
+
+func buildInstaller(b *builder, directory string, root string) error {
+	packageKit := b.system("frameworks/PackageKit")
+	arguments := slices.Concat(ownSource, []string{
+		"-fobjc-arc", "-Wno-deprecated-declarations", "-iquote", ".", "-iquote", packageKit,
+		"-iquote", filepath.Dir(packageKit), "main.m", "distribution.m", "-lxar", "-lcompression",
+		"-framework", "Security", "-framework", "CoreServices", "-framework", "JavaScriptCore",
+		"-framework", "Foundation", "-framework", "CoreFoundation",
+	})
+	for _, source := range []string{
+		"package.m", "version.m", "request.m", "client.m", "install.m", "receipt.m", "bom.m", "shove.c", "payload.c", "extract.c", "signature.c",
+	} {
+		arguments = append(arguments, filepath.Join(packageKit, source))
+	}
+	return steps(
+		execute("/bin/sh", "-ec", "xxd -i < choices.js > choices.inc"),
+		compileArchiver("usr/sbin/installer", arguments...),
+	)(b, directory, root)
 }
