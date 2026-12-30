@@ -21,3 +21,16 @@ static inline void release_event(AEDesc *desc) {
     }
     *desc = (AEDesc){typeNull, nullptr};
 }
+
+// Parameters keep the order in which they were added.
+static inline void put_param(NSMutableDictionary *storage, AEKeyword key, NSDictionary *value) {
+    if (!storage[@(key)]) {
+        storage[@"keys"] = [storage[@"keys"] ?: @[] arrayByAddingObject:@(key)];
+    }
+    storage[@(key)] = value;
+}
+
+static inline void remove_param(NSMutableDictionary *storage, AEKeyword key) {
+    storage[@(key)] = nil;
+    storage[@"keys"] = [storage[@"keys"] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF != %@", @(key)]];
+}
