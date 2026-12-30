@@ -1,17 +1,10 @@
 #import <AVFAudio/AVFAudio.h>
 #include <AudioToolbox/AudioToolbox.h>
 #include <dlfcn.h>
+#import "AppKit/pasteboard.h"
 #import "audio.h"
-#import "swipterm.h"
 
 typedef NSString *NSPasteboardType;
-
-@interface NSPasteboard : NSObject
-- (NSData *)dataForType:(NSPasteboardType)type;
-- (BOOL)setData:(NSData *)data forType:(NSPasteboardType)type;
-- (NSInteger)declareTypes:(NSArray<NSPasteboardType> *)types owner:(id)owner;
-- (NSArray<NSPasteboardType> *)types;
-@end
 
 SWIPTERM_EXPORT NSPasteboardType const NSSoundPboardType = @"NSSoundPboardType";
 
