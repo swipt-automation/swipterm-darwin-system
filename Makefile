@@ -1,4 +1,4 @@
-.PHONY: all pack cmake resolve_release release_build release_upload release clean fmt lint test
+.PHONY: all pack cmake resolve_release release_build release_upload release clean fmt lint
 
 CMAKE_VERSION := 4.5.2
 CMAKE_DIR := build/cmake-$(CMAKE_VERSION)
@@ -39,6 +39,3 @@ fmt:
 
 lint:
 	golangci-lint run ./...
-
-test:
-	go test ./...
