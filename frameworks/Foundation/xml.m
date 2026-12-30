@@ -57,6 +57,7 @@
 @property(nonatomic, strong) SwiptermXMLDTD *DTD;
 @property NSXMLDocumentContentKind documentContentKind;
 @property(getter=isStandalone) BOOL standalone;
++ (Class)replacementClassForClass:(Class)cls;
 - (instancetype)initWithRootElement:(SwiptermXMLElement *)root;
 - (instancetype)initWithData:(NSData *)data options:(NSUInteger)options error:(NSError **)error;
 - (instancetype)initWithXMLString:(NSString *)string options:(NSUInteger)options error:(NSError **)error;
@@ -133,7 +134,7 @@ static bool is_blank(NSString *text) {
     return [text rangeOfCharacterFromSet:content].location == NSNotFound;
 }
 
-static SwiptermXMLNode *read_node(xmlNodePtr node, NSUInteger options) {
+static SwiptermXMLNode *read_node(xmlNodePtr node, NSUInteger options, Class documentClass) {
     NSXMLNodeKind kind;
     switch (node->type) {
     case XML_ELEMENT_NODE:
@@ -163,7 +164,8 @@ static SwiptermXMLNode *read_node(xmlNodePtr node, NSUInteger options) {
                (options & NSXMLNodePreserveQuotes) == NSXMLNodePreserveQuotes) {
         style = NSXMLNodeUseSingleQuotes;
     }
-    Class cls = kind == NSXMLElementKind ? SwiptermXMLElement.class : SwiptermXMLNode.class;
+    Class cls = [documentClass
+        replacementClassForClass:kind == NSXMLElementKind ? SwiptermXMLElement.class : SwiptermXMLNode.class];
     SwiptermXMLNode *result = [[cls alloc] initWithKind:kind options:style];
     if (kind == NSXMLElementKind || kind == NSXMLAttributeKind || kind == NSXMLProcessingInstructionKind) {
         result.name = xml_string(node->name);
@@ -180,18 +182,19 @@ static SwiptermXMLNode *read_node(xmlNodePtr node, NSUInteger options) {
         xmlFree(content);
         return result;
     }
+    Class namespaceClass = [documentClass replacementClassForClass:SwiptermXMLNode.class];
     for (xmlNsPtr ns = node->nsDef; ns; ns = ns->next) {
-        SwiptermXMLNode *binding = [[SwiptermXMLNode alloc] initWithKind:NSXMLNamespaceKind options:0];
+        SwiptermXMLNode *binding = [[namespaceClass alloc] initWithKind:NSXMLNamespaceKind options:0];
         binding.name = xml_string(ns->prefix) ?: @"";
         binding.objectValue = xml_string(ns->href);
         [result addNamespace:binding];
     }
     for (xmlAttrPtr attr = node->properties; attr; attr = attr->next) {
-        [result addAttribute:read_node((xmlNodePtr)attr, options)];
+        [result addAttribute:read_node((xmlNodePtr)attr, options, documentClass)];
     }
     NSString *space = nil;
     for (xmlNodePtr child = node->children; child; child = child->next) {
-        SwiptermXMLNode *item = read_node(child, options);
+        SwiptermXMLNode *item = read_node(child, options, documentClass);
         if (item.kind == NSXMLTextKind && !(item.options & NSXMLNodeIsCDATA) && is_blank(item.stringValue)) {
             space = options & NSXMLNodePreserveWhitespace ? item.stringValue : nil;
         } else if (item) {
@@ -204,8 +207,9 @@ static SwiptermXMLNode *read_node(xmlNodePtr node, NSUInteger options) {
     return result;
 }
 
-static SwiptermXMLDTD *read_dtd(xmlDtdPtr dtd) {
-    SwiptermXMLDTD *result = [SwiptermXMLDTD new];
+static SwiptermXMLDTD *read_dtd(xmlDtdPtr dtd, Class documentClass) {
+    Class cls = [documentClass replacementClassForClass:SwiptermXMLDTD.class];
+    SwiptermXMLDTD *result = [cls new];
     result.name = xml_string(dtd->name);
     result.publicID = xml_string(dtd->ExternalID);
     result.systemID = xml_string(dtd->SystemID);
@@ -1247,6 +1251,10 @@ static bool same_nodes(NSArray<SwiptermXMLNode *> *left, NSArray<SwiptermXMLNode
 
 @implementation SwiptermXMLDocument
 
++ (Class)replacementClassForClass:(Class)cls {
+    return cls;
+}
+
 - (instancetype)init {
     return [super initWithKind:NSXMLDocumentKind options:0];
 }
@@ -1266,10 +1274,10 @@ static bool same_nodes(NSArray<SwiptermXMLNode *> *left, NSArray<SwiptermXMLNode
         _standalone = doc->standalone == 1 || doc->standalone == -2;
         self.options = options;
         if (doc->intSubset) {
-            _DTD = read_dtd(doc->intSubset);
+            _DTD = read_dtd(doc->intSubset, self.class);
         }
         for (xmlNodePtr item = doc->children; item; item = item->next) {
-            [self addChild:read_node(item, options)];
+            [self addChild:read_node(item, options, self.class)];
         }
     }
     return self;
