@@ -110,7 +110,28 @@ static bool set_guest_attributes(NSString *file, NSDictionary *attributes) {
         return false;
     }
     NSNumber *permissions = attributes[NSFilePosixPermissions];
-    return permissions == nil || chmod(path, permissions.unsignedShortValue) == 0;
+    if (permissions != nil && chmod(path, permissions.unsignedShortValue) != 0) {
+        return false;
+    }
+    NSNumber *immutable = attributes[NSFileImmutable];
+    NSNumber *appendOnly = attributes[NSFileAppendOnly];
+    if (immutable != nil || appendOnly != nil) {
+        struct stat info;
+        if (stat(path, &info) != 0) {
+            return false;
+        }
+        uint32_t flags = info.st_flags;
+        if (immutable.boolValue) {
+            flags |= UF_IMMUTABLE;
+        }
+        if (appendOnly.boolValue) {
+            flags |= UF_APPEND;
+        }
+        if (chflags(path, flags) != 0) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // Takes the attributes that set_guest_attributes sets out of `attributes`.
@@ -126,6 +147,12 @@ static NSDictionary *take_guest_attributes(NSDictionary **attributes, bool permi
     }
     if (taken.count == 0) {
         return nil;
+    }
+    for (NSFileAttributeKey key in @[ NSFileImmutable, NSFileAppendOnly ]) {
+        NSNumber *flag = (*attributes)[key];
+        if ([flag isKindOfClass:NSNumber.class] && flag.boolValue) {
+            taken[key] = flag;
+        }
     }
     NSMutableDictionary *rest = [*attributes mutableCopy];
     [rest removeObjectsForKeys:taken.allKeys];
