@@ -561,6 +561,22 @@ var commands = []pkg{
 		ship: []string{"usr/bin/hdiutil", "usr/libexec/swipterm-diskimage"},
 	},
 	{
+		name: "remotepairingd",
+		build: func(b *builder, directory string, root string) error {
+			frameworks := b.system("frameworks")
+			return steps(
+				compile("usr/libexec/remotepairingd", slices.Concat(ownSource, []string{
+					"-fobjc-arc", "-iquote", frameworks, "main.m",
+					filepath.Join(frameworks, "libsystem_swipterm.tbd"),
+					"-framework", "Foundation", "-framework", "CoreFoundation",
+				})...),
+				install("com.apple.CoreDevice.remotepairingd.plist",
+					"System/Library/LaunchDaemons/com.apple.CoreDevice.remotepairingd.plist", 0o644),
+			)(b, directory, root)
+		},
+		ship: []string{"usr/libexec/remotepairingd", "System/Library/LaunchDaemons/com.apple.CoreDevice.remotepairingd.plist"},
+	},
+	{
 		// Apple publishes no source of launchctl; this one asks the launchd of the container.
 		name: "launchctl",
 		build: func(b *builder, directory string, root string) error {
