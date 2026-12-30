@@ -22,6 +22,8 @@ typedef struct {
     FSEventStreamCallback callback;
     FSEventStreamContext context;
     bool cf_types;
+    // Whether the paths are in dictionaries.
+    bool extended;
 } stream;
 
 // Events about the stream rather than a path (kFSEventStreamEventFlagUserDropped, KernelDropped, EventIdsWrapped and
@@ -47,15 +49,22 @@ static void stream_forward(ConstFSEventStreamRef ref, void *info, size_t count, 
     size_t visible = 0;
     for (size_t index = 0; index < count; ++index) {
         char host[PATH_MAX], guest[PATH_MAX];
+        bool has_path = true;
         if (own->cf_types) {
-            if (!CFStringGetFileSystemRepresentation(CFArrayGetValueAtIndex(paths, (CFIndex)index), host,
-                                                     sizeof(host))) {
-                continue;
+            CFTypeRef event = CFArrayGetValueAtIndex(paths, (CFIndex)index);
+            CFStringRef path =
+                own->extended ? CFDictionaryGetValue(event, kFSEventStreamEventExtendedDataPathKey) : event;
+            if (path == nullptr || !CFStringGetFileSystemRepresentation(path, host, sizeof(host))) {
+                if ((flags[index] & STREAM_EVENT_FLAGS) == 0) {
+                    continue;
+                }
+                has_path = path != nullptr;
+                host[0] = '\0';
             }
         } else {
             strlcpy(host, ((char **)paths)[index], sizeof(host));
         }
-        if (!swipterm_path_to_guest(host, guest)) {
+        if (!host[0] || !swipterm_path_to_guest(host, guest)) {
             if ((flags[index] & STREAM_EVENT_FLAGS) == 0) {
                 continue;
             }
@@ -63,8 +72,20 @@ static void stream_forward(ConstFSEventStreamRef ref, void *info, size_t count, 
         }
         if (own->cf_types) {
             CFStringRef path = CFStringCreateWithFileSystemRepresentation(nullptr, guest);
-            CFArrayAppendValue(strings, path);
-            CFRelease(path);
+            if (own->extended) {
+                CFMutableDictionaryRef event =
+                    CFDictionaryCreateMutableCopy(nullptr, 0, CFArrayGetValueAtIndex(paths, (CFIndex)index));
+                if (has_path && path != nullptr) {
+                    CFDictionarySetValue(event, kFSEventStreamEventExtendedDataPathKey, path);
+                }
+                CFArrayAppendValue(strings, event);
+                CFRelease(event);
+            } else if (path != nullptr) {
+                CFArrayAppendValue(strings, path);
+            }
+            if (path != nullptr) {
+                CFRelease(path);
+            }
         } else {
             names[visible] = strdup(guest);
         }
@@ -87,14 +108,8 @@ static void stream_forward(ConstFSEventStreamRef ref, void *info, size_t count, 
     free(visible_ids);
 }
 
-EXPORT FSEventStreamRef FSEventStreamCreate(CFAllocatorRef allocator, FSEventStreamCallback callback,
-                                            FSEventStreamContext *context, CFArrayRef paths, FSEventStreamEventId since,
-                                            CFTimeInterval latency, FSEventStreamCreateFlags flags) {
-    // Extended data carries paths in dictionaries, which this does not rewrite.
-    if ((flags & kFSEventStreamCreateFlagUseExtendedData) != 0) {
-        return nullptr;
-    }
-    CFIndex count = CFArrayGetCount(paths);
+static CFMutableArrayRef create_host_paths(CFArrayRef paths) {
+    CFIndex count = paths != nullptr ? CFArrayGetCount(paths) : 0;
     CFMutableArrayRef hosts = CFArrayCreateMutable(nullptr, count, &kCFTypeArrayCallBacks);
     for (CFIndex index = 0; index < count; ++index) {
         char guest[PATH_MAX], host[PATH_MAX];
@@ -103,12 +118,22 @@ EXPORT FSEventStreamRef FSEventStreamCreate(CFAllocatorRef allocator, FSEventStr
             continue;
         }
         CFStringRef path = CFStringCreateWithFileSystemRepresentation(nullptr, host);
-        CFArrayAppendValue(hosts, path);
-        CFRelease(path);
+        if (path != nullptr) {
+            CFArrayAppendValue(hosts, path);
+            CFRelease(path);
+        }
     }
+    return hosts;
+}
+
+EXPORT FSEventStreamRef FSEventStreamCreate(CFAllocatorRef allocator, FSEventStreamCallback callback,
+                                            FSEventStreamContext *context, CFArrayRef paths, FSEventStreamEventId since,
+                                            CFTimeInterval latency, FSEventStreamCreateFlags flags) {
+    CFMutableArrayRef hosts = create_host_paths(paths);
     stream *own = calloc(1, sizeof(*own));
     own->callback = callback;
     own->cf_types = (flags & kFSEventStreamCreateFlagUseCFTypes) != 0;
+    own->extended = own->cf_types && (flags & kFSEventStreamCreateFlagUseExtendedData) != 0;
     if (context != nullptr) {
         own->context = *context;
         if (context->retain != nullptr) {
@@ -127,17 +152,28 @@ EXPORT FSEventStreamRef FSEventStreamCreate(CFAllocatorRef allocator, FSEventStr
 
 EXPORT CFArrayRef FSEventStreamCopyPathsBeingWatched(ConstFSEventStreamRef ref) {
     CFArrayRef paths = HOST(FSEventStreamCopyPathsBeingWatched)(ref);
-    CFIndex count = CFArrayGetCount(paths);
+    CFIndex count = paths != nullptr ? CFArrayGetCount(paths) : 0;
     CFMutableArrayRef result = CFArrayCreateMutable(nullptr, count, &kCFTypeArrayCallBacks);
     for (CFIndex index = 0; index < count; ++index) {
         char host[PATH_MAX], guest[PATH_MAX];
         if (CFStringGetFileSystemRepresentation(CFArrayGetValueAtIndex(paths, index), host, sizeof(host)) &&
             swipterm_path_to_guest(host, guest)) {
             CFStringRef path = CFStringCreateWithFileSystemRepresentation(nullptr, guest);
-            CFArrayAppendValue(result, path);
-            CFRelease(path);
+            if (path != nullptr) {
+                CFArrayAppendValue(result, path);
+                CFRelease(path);
+            }
         }
     }
-    CFRelease(paths);
+    if (paths != nullptr) {
+        CFRelease(paths);
+    }
+    return result;
+}
+
+EXPORT Boolean FSEventStreamSetExclusionPaths(FSEventStreamRef ref, CFArrayRef paths) {
+    CFMutableArrayRef hosts = create_host_paths(paths);
+    Boolean result = HOST(FSEventStreamSetExclusionPaths)(ref, hosts);
+    CFRelease(hosts);
     return result;
 }
