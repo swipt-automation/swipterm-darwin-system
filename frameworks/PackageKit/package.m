@@ -155,58 +155,108 @@ static NSDictionary<NSString *, NSString *> *element_attributes(NSXMLElement *el
 }
 
 // Several elements can describe one bundle. A bundle in another one has a path relative to it.
-- (void)addAttributesOfBundles:(NSArray<NSXMLElement *> *)elements
-                        within:(NSString *)parent
-                            to:(NSMutableDictionary<NSString *, NSMutableDictionary *> *)bundles {
+- (void)collectBundleElements:(NSArray<NSXMLElement *> *)elements
+                       within:(NSString *)parent
+                       byPath:(NSMutableDictionary<NSString *, NSMutableDictionary *> *)byPath
+                 byIdentifier:(NSMutableDictionary<NSString *, NSMutableDictionary *> *)byIdentifier {
     for (NSXMLElement *element in elements) {
         NSMutableDictionary *attributes = [element_attributes(element) mutableCopy];
+        NSString *resolvedPath = nil;
         if (attributes[@"path"]) {
             NSString *path = relative_path(attributes[@"path"]);
-            attributes[@"path"] = parent ? [parent stringByAppendingPathComponent:path] : path;
+            resolvedPath = parent ? [parent stringByAppendingPathComponent:path] : path;
+            attributes[@"path"] = resolvedPath;
         }
         NSString *identifier = bundle_identifier(attributes);
-        if (!identifier) {
-            continue;
+        if (resolvedPath) {
+            if (byPath[resolvedPath]) {
+                [byPath[resolvedPath] addEntriesFromDictionary:attributes];
+            } else {
+                byPath[resolvedPath] = attributes;
+            }
+        } else if (identifier && ![identifier isEqualToString:@"*"]) {
+            if (byIdentifier[identifier]) {
+                [byIdentifier[identifier] addEntriesFromDictionary:attributes];
+            } else {
+                byIdentifier[identifier] = attributes;
+            }
         }
-        if (bundles[identifier]) {
-            [bundles[identifier] addEntriesFromDictionary:attributes];
+        [self collectBundleElements:[element elementsForName:@"bundle"]
+                             within:resolvedPath ?: parent
+                             byPath:byPath
+                       byIdentifier:byIdentifier];
+    }
+}
+
+- (void)applyDirectiveElements:(NSArray<NSXMLElement *> *)elements
+                        within:(NSString *)parent
+                  toComponents:(NSArray<PKBundleComponent *> *)components
+                        action:(void (^)(PKBundleComponent *component))action {
+    for (NSXMLElement *element in elements) {
+        NSDictionary<NSString *, NSString *> *attributes = element_attributes(element);
+        NSString *identifier = bundle_identifier(attributes);
+        NSString *resolvedPath = nil;
+        if (attributes[@"path"]) {
+            NSString *path = relative_path(attributes[@"path"]);
+            resolvedPath = parent ? [parent stringByAppendingPathComponent:path] : path;
+        }
+        if ([identifier isEqualToString:@"*"]) {
+            for (PKBundleComponent *component in components) {
+                action(component);
+            }
         } else {
-            bundles[identifier] = attributes;
+            for (PKBundleComponent *component in components) {
+                BOOL matches = resolvedPath ? [component.bundlePath isEqualToString:resolvedPath]
+                                            : (identifier && [component.identifier isEqualToString:identifier]);
+                if (matches) {
+                    action(component);
+                }
+            }
         }
-        [self addAttributesOfBundles:[element elementsForName:@"bundle"] within:attributes[@"path"] to:bundles];
+        [self applyDirectiveElements:[element elementsForName:@"bundle"]
+                              within:resolvedPath ?: parent
+                        toComponents:components
+                              action:action];
     }
 }
 
 - (void)applyDirective:(NSString *)name
-          toComponents:(NSDictionary<NSString *, PKBundleComponent *> *)components
+          toComponents:(NSArray<PKBundleComponent *> *)components
                 action:(void (^)(PKBundleComponent *component))action {
-    for (NSXMLElement *element in [[self lastElement:name] elementsForName:@"bundle"]) {
-        PKBundleComponent *component = components[bundle_identifier(element_attributes(element)) ?: @""];
-        if (component) {
-            action(component);
-        }
-    }
+    [self applyDirectiveElements:[[self lastElement:name] elementsForName:@"bundle"]
+                          within:nil
+                    toComponents:components
+                          action:action];
 }
 
-- (NSDictionary<NSString *, PKComponent *> *)componentsForPackage:(PKPackage *)package {
+- (NSArray<PKComponent *> *)componentsForPackage:(PKPackage *)package {
     NSMutableArray<NSXMLElement *> *elements = [[_root elementsForName:@"bundle"] mutableCopy];
-    for (NSString *directive in @[ @"bundle-version", @"relocate", @"upgrade-bundle", @"update-bundle" ]) {
+    for (NSString *directive in @[
+             @"bundle-version", @"relocate", @"strict-identifier", @"upgrade-bundle", @"update-bundle",
+             @"atomic-update-bundle"
+         ]) {
         [elements addObjectsFromArray:[[self lastElement:directive] elementsForName:@"bundle"]];
     }
-    NSMutableDictionary<NSString *, NSMutableDictionary *> *bundles = [NSMutableDictionary dictionary];
-    [self addAttributesOfBundles:elements within:nil to:bundles];
+    NSMutableDictionary<NSString *, NSMutableDictionary *> *byPath = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSMutableDictionary *> *byIdentifier = [NSMutableDictionary dictionary];
+    [self collectBundleElements:elements within:nil byPath:byPath byIdentifier:byIdentifier];
 
-    NSMutableDictionary<NSString *, PKComponent *> *components = [NSMutableDictionary dictionary];
-    [bundles enumerateKeysAndObjectsUsingBlock:^(NSString *identifier, NSDictionary *attributes, BOOL *stop) {
+    NSMutableArray<PKBundleComponent *> *bundleComponents = [NSMutableArray array];
+    [byPath enumerateKeysAndObjectsUsingBlock:^(NSString *path, NSDictionary *attributes, BOOL *stop) {
         (void)stop;
-        // A directive for a bundle that the package does not have.
-        if (attributes[@"path"]) {
-            components[identifier] = [[PKBundleComponent alloc] initWithIdentifier:identifier
-                                                                 versionAttributes:attributes
-                                                                        bundlePath:attributes[@"path"]];
+        NSString *identifier = bundle_identifier(attributes);
+        if (!identifier) {
+            return;
         }
+        NSMutableDictionary *merged = [NSMutableDictionary dictionary];
+        if (byIdentifier[identifier]) {
+            [merged addEntriesFromDictionary:byIdentifier[identifier]];
+        }
+        [merged addEntriesFromDictionary:attributes];
+        [bundleComponents addObject:[[PKBundleComponent alloc] initWithIdentifier:identifier
+                                                                versionAttributes:merged
+                                                                       bundlePath:path]];
     }];
-    NSDictionary *bundleComponents = [components copy];
     [self applyDirective:@"bundle-version"
             toComponents:bundleComponents
                   action:^(PKBundleComponent *component) { component.versionChecked = YES; }];
@@ -228,8 +278,9 @@ static NSDictionary<NSString *, NSString *> *element_attributes(NSXMLElement *el
                       component.overwriteAction = PKOverwriteActionAtomicUpdate;
                   }];
 
-    NSString *looseIdentifier = self.looseComponentIdentifier;
-    components[looseIdentifier] = [[PKComponent alloc] initWithIdentifier:looseIdentifier];
+    NSMutableArray<PKComponent *> *components = [bundleComponents mutableCopy];
+    PKComponent *looseComponent = [[PKComponent alloc] initWithIdentifier:self.looseComponentIdentifier];
+    [components addObject:looseComponent];
     for (NSXMLElement *element in [self lastElement:@"scripts"].children) {
         NSDictionary<NSString *, NSString *> *attributes =
             element.kind == NSXMLElementKind ? element_attributes(element) : nil;
@@ -238,10 +289,18 @@ static NSDictionary<NSString *, NSString *> *element_attributes(NSXMLElement *el
             script.path = attributes[@"file"];
             script.timeout = attributes[@"timeout"].integerValue;
             NSString *identifier = attributes[@"component-id"];
-            components[identifier.length ? identifier : looseIdentifier].scripts[element.name] = script;
+            if (identifier.length) {
+                for (PKComponent *component in components) {
+                    if ([component.identifier isEqualToString:identifier]) {
+                        component.scripts[element.name] = script;
+                    }
+                }
+            } else {
+                looseComponent.scripts[element.name] = script;
+            }
         }
     }
-    for (PKComponent *component in components.allValues) {
+    for (PKComponent *component in components) {
         component.package = package;
     }
     return components;
@@ -264,7 +323,8 @@ static NSDictionary<NSString *, NSString *> *element_attributes(NSXMLElement *el
     NSURL *_url;
     // Where the package is in the archive, which can hold several.
     NSString *_directory;
-    NSDictionary<NSString *, PKComponent *> *_components;
+    NSArray<PKComponent *> *_components;
+    PKComponent *_looseComponent;
 }
 
 + (instancetype)packageWithPath:(NSString *)path {
@@ -296,6 +356,7 @@ static NSDictionary<NSString *, NSString *> *element_attributes(NSXMLElement *el
             return nil;
         }
         _components = [_packageInfo componentsForPackage:self];
+        _looseComponent = [self componentForIdentifier:_packageInfo.looseComponentIdentifier];
     }
     return self;
 }
@@ -333,20 +394,25 @@ static NSDictionary<NSString *, NSString *> *element_attributes(NSXMLElement *el
 }
 
 - (NSArray<PKComponent *> *)components {
-    return _components.allValues;
+    return _components;
 }
 
 - (PKComponent *)componentForIdentifier:(NSString *)identifier {
-    return _components[identifier];
+    for (PKComponent *component in _components) {
+        if ([component.identifier isEqualToString:identifier]) {
+            return component;
+        }
+    }
+    return nil;
 }
 
 - (PKComponent *)looseComponent {
-    return _components[_packageInfo.looseComponentIdentifier];
+    return _looseComponent;
 }
 
 - (void)enumerateBundleComponentsUsingBlock:(void (^)(PKBundleComponent *, PKBundleComponent *, BOOL *))block {
     NSMutableArray<PKBundleComponent *> *bundles = [NSMutableArray array];
-    for (PKComponent *component in _components.allValues) {
+    for (PKComponent *component in _components) {
         if ([component isKindOfClass:PKBundleComponent.class]) {
             [bundles addObject:(PKBundleComponent *)component];
         }

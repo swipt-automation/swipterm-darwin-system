@@ -103,7 +103,7 @@ SWIPTERM_EXPORT
 @property(readonly) NSString *payloadExternalRoot;
 - (instancetype)initWithData:(NSData *)data;
 // The scripts of a package that belong to no bundle are those of a component without a bundle.
-- (NSDictionary<NSString *, PKComponent *> *)componentsForPackage:(PKPackage *)package;
+- (NSArray<PKComponent *> *)componentsForPackage:(PKPackage *)package;
 @property(readonly) NSString *looseComponentIdentifier;
 // Paths, or prefixes of paths, that installing over an older package leaves alone.
 @property(readonly) NSArray<NSString *> *retainedPaths;

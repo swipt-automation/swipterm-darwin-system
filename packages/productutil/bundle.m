@@ -107,10 +107,13 @@ static void find_bundles(NSString *root, NSString *directory, DiskBundle *parent
     if (!_info) {
         return nil;
     }
-    _components = [_info componentsForPackage:nil].allValues;
-    NSString *payload = [directory stringByAppendingPathComponent:@"Payload"];
-    if ([NSFileManager.defaultManager fileExistsAtPath:payload]) {
-        _payload = payload;
+    _components = [_info componentsForPackage:nil];
+    for (NSString *name in @[ @"LargeSegmentedPayload", @"Payload" ]) {
+        NSString *payload = [directory stringByAppendingPathComponent:name];
+        if ([NSFileManager.defaultManager fileExistsAtPath:payload]) {
+            _payload = payload;
+            break;
+        }
     }
     _bom = [NSData dataWithContentsOfFile:[directory stringByAppendingPathComponent:@"Bom"]];
     if (_bom) {
