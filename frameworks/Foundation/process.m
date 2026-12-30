@@ -71,12 +71,14 @@ void process_init(void) {
 
 // MARK: - Bundles
 
+@interface NSBundle (SwiptermBundle)
+- (CFBundleRef)_cfBundle;
+@end
+
 static IMP bundle_root_path, bundle_executable_path;
 
-static CFBundleRef cf_bundle(NSBundle *bundle);
-
 static NSURL *bundle_executable(NSBundle *bundle) {
-    CFBundleRef ref = cf_bundle(bundle);
+    CFBundleRef ref = [bundle _cfBundle];
     return ref == nullptr ? nil : CFBridgingRelease(CFBundleCopyExecutableURL(ref));
 }
 
@@ -89,15 +91,6 @@ static bool in_container(NSString *host) {
     char guest[PATH_MAX];
     const char *path = host.UTF8String;
     return path != nullptr && swipterm_path_to_guest(path, guest);
-}
-
-// The CFBundle of a bundle, which loads and finds the code of container bundles.
-static CFBundleRef cf_bundle(NSBundle *bundle) {
-    CFBundleRef created = CFBundleCreate(nullptr, (__bridge CFURLRef)bundle.bundleURL);
-    if (created != nullptr) {
-        CFAutorelease(created);
-    }
-    return created;
 }
 
 static NSBundle *main_bundle(void) {
@@ -121,16 +114,6 @@ static bool visible_bundle(NSBundle *bundle) {
     }
     NSString *executable = ((NSString * (*)(id, SEL)) bundle_executable_path)(bundle, @selector(executablePath));
     return mapped_bundle_executable(executable.UTF8String);
-}
-
-// Accessors that return a path or an array of paths.
-static void bundle_hook_path(SEL selector) {
-    hook(NSBundle.class, selector, false, ^id(IMP original) {
-        return ^id(id self) {
-            id result = ((id (*)(id, SEL))original)(self, selector);
-            return guest_path(result);
-        };
-    });
 }
 
 // NSBundle takes one initial snapshot for both lists. Subsequent lookups and explicit opens add entries to
@@ -216,10 +199,24 @@ void bundles_init(void) {
     });
     for (NSString *name in @[
              @"bundlePath", @"resourcePath", @"privateFrameworksPath", @"sharedFrameworksPath", @"sharedSupportPath",
-             @"builtInPlugInsPath"
+             @"builtInPlugInsPath", @"bundleURL", @"resourceURL", @"privateFrameworksURL", @"sharedFrameworksURL",
+             @"sharedSupportURL", @"builtInPlugInsURL", @"appStoreReceiptURL", @"_infoPropertyListURL",
+             @"_wrappedBundleURL", @"_wrapperContainerURL"
          ]) {
-        bundle_hook_path(NSSelectorFromString(name));
+        SEL selector = NSSelectorFromString(name);
+        hook(bundle, selector, false, ^id(IMP original) {
+            return ^id(id self) { return guest_result(((id (*)(id, SEL))original)(self, selector)); };
+        });
     }
+    hook(bundle, @selector(description), false, ^id(IMP original) {
+        return ^NSString *(id self) {
+            NSString *description = ((NSString * (*)(id, SEL)) original)(self, @selector(description));
+            NSString *root = ((NSString * (*)(id, SEL)) bundle_root_path)(self, @selector(bundlePath));
+            NSString *guest = guest_path(root);
+            return guest == root ? description
+                                 : [description stringByReplacingOccurrencesOfString:root withString:guest];
+        };
+    });
     hook(bundle, @selector(executablePath), false, ^id(IMP original) {
         return ^NSString *(id self) {
             if (is_main_bundle(self)) {
@@ -236,47 +233,54 @@ void bundles_init(void) {
             if (is_main_bundle(self)) {
                 return CFBridgingRelease(CFBundleCopyExecutableURL(CFBundleGetMainBundle()));
             }
-            return bundle_executable(self) ?: ((NSURL * (*)(id, SEL)) original)(self, @selector(executableURL));
+            return bundle_executable(self)
+                       ?: guest_url(((NSURL * (*)(id, SEL)) original)(self, @selector(executableURL)));
         };
     });
-    hook(bundle, @selector(pathForAuxiliaryExecutable:), false, ^id(IMP original) {
-        return ^NSString *(id self, NSString *name) {
-            NSString *result =
-                ((NSString * (*)(id, SEL, NSString *)) original)(self, @selector(pathForAuxiliaryExecutable:), name);
-            return guest_path(result);
-        };
-    });
-    for (NSString *name in @[ @"pathForResource:ofType:", @"pathsForResourcesOfType:inDirectory:" ]) {
+    for (NSString *name in @[ @"pathForAuxiliaryExecutable:", @"URLForAuxiliaryExecutable:" ]) {
         SEL selector = NSSelectorFromString(name);
         hook(bundle, selector, false, ^id(IMP original) {
-            return ^id(id self, NSString *first, NSString *second) {
-                id result = ((id (*)(id, SEL, NSString *, NSString *))original)(self, selector, first, second);
-                return [result isKindOfClass:NSArray.class] ? guest_paths(result) : guest_path(result);
+            return ^id(id self, NSString *executable) {
+                return guest_result(((id (*)(id, SEL, NSString *))original)(self, selector, executable));
             };
         });
     }
-    hook(bundle, @selector(pathForResource:ofType:inDirectory:), false, ^id(IMP original) {
-        return ^NSString *(id self, NSString *name, NSString *type, NSString *directory) {
-            NSString *result = ((NSString * (*)(id, SEL, NSString *, NSString *, NSString *)) original)(
-                self, @selector(pathForResource:ofType:inDirectory:), name, type, directory);
-            return guest_path(result);
-        };
-    });
-    hook(bundle, @selector(pathForResource:ofType:inDirectory:forLocalization:), false, ^id(IMP original) {
-        return ^NSString *(id self, NSString *name, NSString *type, NSString *directory, NSString *localization) {
-            NSString *result = ((NSString * (*)(id, SEL, NSString *, NSString *, NSString *, NSString *))
-                                    original)(self, @selector(pathForResource:ofType:inDirectory:forLocalization:),
-                                              name, type, directory, localization);
-            return guest_path(result);
-        };
-    });
-    hook(bundle, @selector(pathsForResourcesOfType:inDirectory:forLocalization:), false, ^id(IMP original) {
-        return ^NSArray *(id self, NSString *type, NSString *directory, NSString *localization) {
-            NSArray *result = ((NSArray * (*)(id, SEL, NSString *, NSString *, NSString *)) original)(
-                self, @selector(pathsForResourcesOfType:inDirectory:forLocalization:), type, directory, localization);
-            return guest_paths(result);
-        };
-    });
+    for (NSString *name in @[
+             @"pathForResource:ofType:", @"pathsForResourcesOfType:inDirectory:", @"URLForResource:withExtension:",
+             @"URLsForResourcesWithExtension:subdirectory:"
+         ]) {
+        SEL selector = NSSelectorFromString(name);
+        hook(bundle, selector, false, ^id(IMP original) {
+            return ^id(id self, id first, id second) {
+                return guest_result(((id (*)(id, SEL, id, id))original)(self, selector, first, second));
+            };
+        });
+    }
+    for (NSString *name in @[
+             @"pathForResource:ofType:inDirectory:", @"pathsForResourcesOfType:inDirectory:forLocalization:",
+             @"pathsForResourcesOfType:inDirectory:forLanguage:", @"_pathsForResourcesOfType:inDirectory:forRegion:",
+             @"URLForResource:withExtension:subdirectory:", @"URLsForResourcesWithExtension:subdirectory:localization:"
+         ]) {
+        SEL selector = NSSelectorFromString(name);
+        hook(bundle, selector, false, ^id(IMP original) {
+            return ^id(id self, id first, id second, id third) {
+                return guest_result(((id (*)(id, SEL, id, id, id))original)(self, selector, first, second, third));
+            };
+        });
+    }
+    for (NSString *name in @[
+             @"pathForResource:ofType:inDirectory:forLocalization:", @"pathForResource:ofType:inDirectory:forLanguage:",
+             @"_pathForResource:ofType:inDirectory:forRegion:",
+             @"URLForResource:withExtension:subdirectory:localization:"
+         ]) {
+        SEL selector = NSSelectorFromString(name);
+        hook(bundle, selector, false, ^id(IMP original) {
+            return ^id(id self, id resource, id type, id directory, id localization) {
+                return guest_result(((id (*)(id, SEL, id, id, id, id))original)(self, selector, resource, type,
+                                                                                directory, localization));
+            };
+        });
+    }
 
     // The main bundle of a guest describes its executable.
     for (NSString *name in @[ @"infoDictionary", @"localizedInfoDictionary" ]) {
@@ -304,27 +308,32 @@ void bundles_init(void) {
         };
     });
 
-    hook(bundle, @selector(loadAndReturnError:), false, ^id(IMP original) {
-        return ^BOOL(id self, NSError **error) {
-            if (!in_container(host_executable_of(self))) {
-                return ((BOOL (*)(id, SEL, NSError **))original)(self, @selector(loadAndReturnError:), error);
-            }
-            CFErrorRef failure = nullptr;
-            BOOL loaded = CFBundleLoadExecutableAndReturnError(cf_bundle(self), &failure);
-            if (error != nullptr) {
-                *error = CFBridgingRelease(failure);
-            } else if (failure != nullptr) {
-                CFRelease(failure);
-            }
-            return loaded;
-        };
-    });
+    for (NSString *name in @[ @"preflightAndReturnError:", @"loadAndReturnError:" ]) {
+        SEL selector = NSSelectorFromString(name);
+        hook(bundle, selector, false, ^id(IMP original) {
+            return ^BOOL(NSBundle *self, NSError **error) {
+                if (selector == @selector(loadAndReturnError:) && in_container(host_executable_of(self))) {
+                    CFErrorRef failure = nullptr;
+                    BOOL loaded = CFBundleLoadExecutableAndReturnError([self _cfBundle], error ? &failure : nullptr);
+                    if (error != nullptr) {
+                        *error = guest_file_error(CFBridgingRelease(failure));
+                    }
+                    return loaded;
+                }
+                BOOL ok = ((BOOL (*)(id, SEL, NSError **))original)(self, selector, error);
+                if (!ok && error != nullptr) {
+                    *error = guest_file_error(*error);
+                }
+                return ok;
+            };
+        });
+    }
     hook(bundle, @selector(load), false, ^id(IMP original) {
         return ^BOOL(id self) {
             if (!in_container(host_executable_of(self))) {
                 return ((BOOL (*)(id, SEL))original)(self, @selector(load));
             }
-            return CFBundleLoadExecutable(cf_bundle(self));
+            return CFBundleLoadExecutable([self _cfBundle]);
         };
     });
     hook(bundle, @selector(isLoaded), false, ^id(IMP original) {
@@ -335,7 +344,7 @@ void bundles_init(void) {
             if (!in_container(host_executable_of(self))) {
                 return ((BOOL (*)(id, SEL))original)(self, @selector(isLoaded));
             }
-            return CFBundleIsExecutableLoaded(cf_bundle(self));
+            return CFBundleIsExecutableLoaded([self _cfBundle]);
         };
     });
     hook(bundle, @selector(principalClass), false, ^id(IMP original) {
@@ -343,7 +352,7 @@ void bundles_init(void) {
             if (!in_container(host_executable_of(self))) {
                 return ((Class (*)(id, SEL))original)(self, @selector(principalClass));
             }
-            if (!CFBundleLoadExecutable(cf_bundle(self))) {
+            if (!CFBundleLoadExecutable([self _cfBundle])) {
                 return Nil;
             }
             NSString *name = [self objectForInfoDictionaryKey:@"NSPrincipalClass"];
@@ -355,7 +364,7 @@ void bundles_init(void) {
             if (!in_container(host_executable_of(self))) {
                 return ((Class (*)(id, SEL, NSString *))original)(self, @selector(classNamed:), name);
             }
-            return CFBundleLoadExecutable(cf_bundle(self)) ? NSClassFromString(name) : Nil;
+            return CFBundleLoadExecutable([self _cfBundle]) ? NSClassFromString(name) : Nil;
         };
     });
 }

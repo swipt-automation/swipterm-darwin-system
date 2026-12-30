@@ -2,6 +2,7 @@
 
 #include "bundle_path.h"
 #include <dispatch/dispatch.h>
+#include <objc/runtime.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,7 +43,7 @@ static CFBundleRef create_main_bundle(void) {
     if (url == nullptr) {
         return nullptr;
     }
-    CFBundleRef created = CFBundleCreate(nullptr, url);
+    CFBundleRef created = HOST(CFBundleCreate)(nullptr, url);
     CFRelease(url);
     return created;
 }
@@ -61,7 +62,7 @@ static CFDictionaryRef create_main_info(void) {
         bool is_bundle = main_bundle_path(executable, bundle);
         CFURLRef url = host_url(is_bundle ? bundle : executable, is_bundle);
         if (url != nullptr) {
-            CFDictionaryRef info = CFBundleCopyInfoDictionaryForURL(url);
+            CFDictionaryRef info = guest_result(HOST(CFBundleCopyInfoDictionaryForURL)(url));
             CFRelease(url);
             if (info != nullptr) {
                 return info;
@@ -92,17 +93,36 @@ EXPORT CFBundleRef _CFBundleGetMainBundleIfLooksLikeBundle(void) {
     return executable_path(executable) && main_bundle_path(executable, bundle) ? main_bundle() : nullptr;
 }
 
+static CFDictionaryRef guest_info(CFDictionaryRef info) {
+    if (info == nullptr) {
+        return nullptr;
+    }
+    static const char key;
+    CFDictionaryRef guest = (CFDictionaryRef)objc_getAssociatedObject((id)info, &key);
+    if (guest == nullptr) {
+        guest = guest_result(CFRetain(info));
+        if (guest != info) {
+            objc_setAssociatedObject((id)info, &key, (id)guest, OBJC_ASSOCIATION_RETAIN);
+        }
+        CFRelease(guest);
+    }
+    return guest;
+}
+
 EXPORT CFDictionaryRef CFBundleGetInfoDictionary(CFBundleRef bundle) {
-    return is_main(bundle) ? main_info() : HOST(CFBundleGetInfoDictionary)(bundle);
+    return is_main(bundle) ? main_info() : guest_info(HOST(CFBundleGetInfoDictionary)(bundle));
 }
 
 EXPORT CFDictionaryRef CFBundleGetLocalInfoDictionary(CFBundleRef bundle) {
-    return is_main(bundle) ? main_info() : HOST(CFBundleGetLocalInfoDictionary)(bundle);
+    return is_main(bundle) ? main_info() : guest_info(HOST(CFBundleGetLocalInfoDictionary)(bundle));
 }
 
 EXPORT CFTypeRef CFBundleGetValueForInfoDictionaryKey(CFBundleRef bundle, CFStringRef key) {
-    return is_main(bundle) ? CFDictionaryGetValue(main_info(), key)
-                           : HOST(CFBundleGetValueForInfoDictionaryKey)(bundle, key);
+    if (is_main(bundle)) {
+        return CFDictionaryGetValue(main_info(), key);
+    }
+    CFTypeRef value = HOST(CFBundleGetValueForInfoDictionaryKey)(bundle, key);
+    return value == nullptr ? nullptr : CFAutorelease(guest_result(CFRetain(value)));
 }
 
 EXPORT CFStringRef CFBundleGetIdentifier(CFBundleRef bundle) {
@@ -137,9 +157,9 @@ static CFStringRef executable_name(CFBundleRef bundle, CFURLRef url) {
 // in the guest, keeping the URL of the link just as CFBundle does on macOS.
 static CFURLRef executable_in(CFURLRef directory, CFStringRef name) {
     CFURLRef url = CFURLCreateCopyAppendingPathComponent(nullptr, directory, name, false);
-    char path[PATH_MAX];
-    if (url != nullptr &&
-        (!CFURLGetFileSystemRepresentation(url, true, (UInt8 *)path, sizeof(path)) || access(path, F_OK) != 0)) {
+    char host[PATH_MAX], path[PATH_MAX];
+    if (url != nullptr && (!CFURLGetFileSystemRepresentation(url, true, (UInt8 *)host, sizeof(host)) ||
+                           !swipterm_path_to_guest(host, path) || access(path, F_OK) != 0)) {
         CFRelease(url);
         return nullptr;
     }
@@ -160,8 +180,8 @@ static bool directory_named(CFURLRef url, CFStringRef name) {
 }
 
 static bool is_flat(CFBundleRef bundle, CFURLRef root) {
-    CFURLRef support = CFBundleCopySupportFilesDirectoryURL(bundle);
-    CFURLRef resources = CFBundleCopyResourcesDirectoryURL(bundle);
+    CFURLRef support = HOST(CFBundleCopySupportFilesDirectoryURL)(bundle);
+    CFURLRef resources = HOST(CFBundleCopyResourcesDirectoryURL)(bundle);
     bool flat = CFEqual(support, root) && CFEqual(resources, root);
     CFRelease(resources);
     CFRelease(support);
@@ -171,7 +191,7 @@ static bool is_flat(CFBundleRef bundle, CFURLRef root) {
 // CFBundle_Executable.c only looks in the root for bundles with top-level Resources.
 // The earlier Support Files layout keeps executables one level below the support directory.
 static CFURLRef executable_directory(CFBundleRef bundle, CFURLRef root) {
-    CFURLRef support = CFBundleCopySupportFilesDirectoryURL(bundle);
+    CFURLRef support = HOST(CFBundleCopySupportFilesDirectoryURL)(bundle);
     if (CFEqual(support, root)) {
         if (!is_flat(bundle, root)) {
             CFRelease(support);
@@ -219,9 +239,20 @@ static CFURLRef bundle_executable(CFBundleRef bundle) {
 EXPORT CFURLRef CFBundleCopyExecutableURL(CFBundleRef bundle) {
     char executable[PATH_MAX];
     if (!is_main(bundle) || !executable_path(executable)) {
-        return bundle_executable(bundle);
+        return guest_result(bundle_executable(bundle));
     }
-    return host_url(executable, false);
+    return path_url(nullptr, executable, false);
+}
+
+EXPORT CFURLRef _CFBundleCopyMainBundleExecutableURL(Boolean *unbundled) {
+    char executable[PATH_MAX], bundle[PATH_MAX];
+    if (!executable_path(executable)) {
+        return nullptr;
+    }
+    if (unbundled != nullptr) {
+        *unbundled = !main_bundle_path(executable, bundle);
+    }
+    return path_url(nullptr, executable, false);
 }
 
 static bool same_file(CFURLRef left, CFURLRef right) {
@@ -255,7 +286,7 @@ EXPORT CFBundleRef _CFBundleCreateWithExecutableURLIfMightBeBundle(CFAllocatorRe
         CFRelease(executable);
     }
     if (found) {
-        CFURLRef root = CFBundleCopyBundleURL(bundle);
+        CFURLRef root = HOST(CFBundleCopyBundleURL)(bundle);
         found = !is_flat(bundle, root) || CFDictionaryGetCount(HOST(CFBundleGetInfoDictionary)(bundle)) > 0;
         CFRelease(root);
     }
@@ -331,10 +362,26 @@ EXPORT Boolean CFBundleLoadExecutableAndReturnError(CFBundleRef bundle, CFErrorR
     if (is_main(bundle)) {
         return true;
     }
-    if (!container_executable(bundle, host)) {
-        return HOST(CFBundleLoadExecutableAndReturnError)(bundle, error);
+    CFErrorRef failure = nullptr;
+    CFErrorRef *slot = error != nullptr ? &failure : nullptr;
+    Boolean loaded = container_executable(bundle, host) ? container_handle(host, slot) != nullptr
+                                                        : HOST(CFBundleLoadExecutableAndReturnError)(bundle, slot);
+    if (failure != nullptr) {
+        *error = (CFErrorRef)guest_result(failure);
     }
-    return container_handle(host, error) != nullptr;
+    return loaded;
+}
+
+EXPORT Boolean CFBundlePreflightExecutable(CFBundleRef bundle, CFErrorRef *error) {
+    if (is_main(bundle)) {
+        return true;
+    }
+    CFErrorRef failure = nullptr;
+    Boolean ok = HOST(CFBundlePreflightExecutable)(bundle, error != nullptr ? &failure : nullptr);
+    if (failure != nullptr) {
+        *error = (CFErrorRef)guest_result(failure);
+    }
+    return ok;
 }
 
 EXPORT Boolean CFBundleLoadExecutable(CFBundleRef bundle) {
@@ -419,7 +466,7 @@ static CFBundleRef copy_image_bundle(uint32_t index) {
     if (url == nullptr) {
         return nullptr;
     }
-    CFBundleRef bundle = CFBundleCreate(nullptr, url);
+    CFBundleRef bundle = HOST(CFBundleCreate)(nullptr, url);
     CFRelease(url);
     return bundle;
 }

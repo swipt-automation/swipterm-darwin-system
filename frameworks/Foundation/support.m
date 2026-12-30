@@ -53,28 +53,6 @@ void hook_alloc(Class cls, Class replacement) {
 
 // MARK: - Paths
 
-NSString *host_path(NSString *path, bool follow) {
-    if (path.length == 0) {
-        return path;
-    }
-    const char *guest = path.UTF8String;
-    char host[PATH_MAX];
-    const char *translated = host_cpath(guest, follow, host);
-    if (translated == nullptr) {
-        return nil;
-    }
-    return strcmp(translated, guest) == 0 ? path : @(translated);
-}
-
-NSString *guest_path(NSString *host) {
-    if (![host hasPrefix:@"/"]) {
-        return host;
-    }
-    char guest[PATH_MAX];
-    swipterm_path_to_guest(host.UTF8String, guest);
-    return strcmp(guest, host.UTF8String) == 0 ? host : @(guest);
-}
-
 NSArray *guest_paths(NSArray *hosts) {
     if (hosts.count == 0) {
         return hosts;

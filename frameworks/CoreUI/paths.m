@@ -1,9 +1,10 @@
 #include "path_methods.h"
 
 static const path_method methods[] = {
+    {"CUICatalog", "initWithURL:error:", .paths = 1 << 0, .error = 1},
     {"CUICommonAssetStorage", "initWithPath:", .paths = 1 << 0},
     {"CUICommonAssetStorage", "initWithPath:forWriting:", .creates = 1 << 0},
-    {"CUICommonAssetStorage", "path", .returns_path = true},
+    {"CUICommonAssetStorage", "path", .translate_result = true},
     {"CUICommonAssetStorage", "writeToPath:withTreePageSize:", .creates = 1 << 0},
     {"CUIMutableCommonAssetStorage", "initWithPath:", .creates = 1 << 0},
     {"CUIPSDImageRef", "initWithPath:", .paths = 1 << 0},
@@ -12,7 +13,7 @@ static const path_method methods[] = {
     {"CUIPSDImageRef", "isValidPSDResourceAtPath:withLayerCount:", .paths = 1 << 0, .class_method = true},
     {"CUIPSDImageRef", "isValidPSDResourceAtPath:withLayerCount:validateLayers:", .paths = 1 << 0,
      .class_method = true},
-    {"CUIPSDImageRef", "path", .returns_path = true},
+    {"CUIPSDImageRef", "path", .translate_result = true},
     {"CUIPSDImageRef", "setPath:", .paths = 1 << 0},
     {"CUIStructuredThemeStore", "initWithPath:", .paths = 1 << 0},
 };

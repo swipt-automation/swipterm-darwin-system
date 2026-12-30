@@ -34,26 +34,15 @@ CFStringRef host_string(CFStringRef path, bool follow) {
                                           : CFStringCreateWithFileSystemRepresentation(nullptr, translated);
 }
 
-CFStringRef guest_string(CFStringRef host) {
-    char path[PATH_MAX], guest[PATH_MAX];
-    if (!c_string(host, path) || path[0] != '/') {
-        return host == nullptr ? nullptr : CFRetain(host);
-    }
-    swipterm_path_to_guest(path, guest);
-    if (strcmp(path, guest) == 0) {
-        return CFRetain(host);
-    }
-    return CFStringCreateWithFileSystemRepresentation(nullptr, guest);
+CFURLRef path_url(CFAllocatorRef allocator, const char *path, bool directory) {
+    return HOST(CFURLCreateFromFileSystemRepresentation)(allocator, (const UInt8 *)path, (CFIndex)strlen(path),
+                                                         directory);
 }
 
 CFURLRef host_url(const char *path, bool directory) {
     char host[PATH_MAX];
     const char *translated = host_cpath(path, true, host);
-    if (translated == nullptr) {
-        return nullptr;
-    }
-    return HOST(CFURLCreateFromFileSystemRepresentation)(nullptr, (const UInt8 *)translated,
-                                                         (CFIndex)strlen(translated), directory);
+    return translated == nullptr ? nullptr : path_url(nullptr, translated, directory);
 }
 
 bool in_container(const char *host) {
@@ -93,7 +82,7 @@ bool user_home(const char *name, char home[PATH_MAX]) {
 
 EXPORT CFURLRef CFCopyHomeDirectoryURL(void) {
     char home[PATH_MAX];
-    return guest_home(home) ? host_url(home, true) : nullptr;
+    return guest_home(home) ? path_url(nullptr, home, true) : nullptr;
 }
 
 EXPORT CFURLRef CFCopyHomeDirectoryURLForUser(CFStringRef name) {
@@ -101,5 +90,5 @@ EXPORT CFURLRef CFCopyHomeDirectoryURLForUser(CFStringRef name) {
     if (name != nullptr && !CFStringGetCString(name, user, sizeof(user), kCFStringEncodingUTF8)) {
         return nullptr;
     }
-    return user_home(name == nullptr ? nullptr : user, home) ? host_url(home, true) : nullptr;
+    return user_home(name == nullptr ? nullptr : user, home) ? path_url(nullptr, home, true) : nullptr;
 }

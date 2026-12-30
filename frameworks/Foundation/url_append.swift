@@ -1,41 +1,30 @@
 import Foundation
 
-// Append through NSURL so the guest mount is selected before the result
-// is handed to Foundation for I/O.
 extension URL {
     @_silgen_name("$s10Foundation3URLV22appendingPathComponentyACSSF")
     public func appendingPathComponent(_ pathComponent: String) -> URL {
-        (self as NSURL).appendingPathComponent(pathComponent) ?? self
-    }
-
-    @_silgen_name("$s10Foundation3URLV22appendingPathComponent_11isDirectoryACSS_SbtF")
-    public func appendingPathComponent(_ pathComponent: String, isDirectory: Bool) -> URL {
-        (self as NSURL).appendingPathComponent(pathComponent, isDirectory: isDirectory) ?? self
+        let result = appendingPathComponent(pathComponent, isDirectory: false)
+        if result.directoryOnDisk ?? pathComponent.hasSuffix("/") {
+            return appendingPathComponent(pathComponent, isDirectory: true)
+        }
+        return result
     }
 
     @_silgen_name("$s10Foundation3URLV19appendPathComponentyySSF")
     public mutating func appendPathComponent(_ pathComponent: String) {
         self = appendingPathComponent(pathComponent)
     }
-
-    @_silgen_name("$s10Foundation3URLV19appendPathComponent_11isDirectoryySS_SbtF")
-    public mutating func appendPathComponent(_ pathComponent: String, isDirectory: Bool) {
-        self = appendingPathComponent(pathComponent, isDirectory: isDirectory)
-    }
 }
 
 @available(macOS 13, *)
 extension URL {
-    private func isDirectory<S: StringProtocol>(_ path: S, _ hint: DirectoryHint) -> Bool {
-        hint == .isDirectory || (hint != .notDirectory && path.hasSuffix("/"))
-    }
-
     @_silgen_name("$s10Foundation3URLV9appending4path13directoryHintACx_AC09DirectoryF0OtSyRzlF")
     public func appending<S: StringProtocol>(path: S, directoryHint: DirectoryHint) -> URL {
-        if directoryHint == .checkFileSystem && isFileURL {
+        if directoryHint == .checkFileSystem {
             return appendingPathComponent(String(path))
         }
-        return appendingPathComponent(String(path), isDirectory: isDirectory(path, directoryHint))
+        let directory = directoryHint == .isDirectory || (directoryHint == .inferFromPath && path.hasSuffix("/"))
+        return appendingPathComponent(String(path), isDirectory: directory)
     }
 
     @_silgen_name("$s10Foundation3URLV6append4path13directoryHintyx_AC09DirectoryF0OtSyRzlF")
@@ -48,13 +37,12 @@ extension URL {
         if isFileURL || !component.contains("/") {
             return appending(path: component, directoryHint: directoryHint)
         }
-        // A slash inside a single non-file component is data.
         let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/;"))
         guard var parts = URLComponents(url: self, resolvingAgainstBaseURL: false),
               let escaped = String(component).addingPercentEncoding(withAllowedCharacters: allowed) else { return self }
         if !parts.percentEncodedPath.hasSuffix("/") { parts.percentEncodedPath += "/" }
         parts.percentEncodedPath += escaped
-        if isDirectory(component, directoryHint) {
+        if directoryHint == .isDirectory {
             parts.percentEncodedPath += "/"
         }
         return parts.url(relativeTo: baseURL) ?? self
@@ -69,8 +57,7 @@ extension URL {
         guard let last = components.last else { return self }
         var result = self
         for component in components.dropLast() {
-            let directory = isFileURL || component.isEmpty
-            result.append(component: component, directoryHint: directory ? .isDirectory : .notDirectory)
+            result.append(component: component, directoryHint: .isDirectory)
         }
         return result.appending(component: last, directoryHint: hint)
     }

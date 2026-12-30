@@ -5,7 +5,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <dlfcn.h>
 
-#include "swipterm.h"
+#include "cf_file_url.h"
 
 // The host's implementation of the function `name`.
 #define HOST(name)                                                                                                     \
@@ -22,14 +22,17 @@
 
 #define EXPORT SWIPTERM_EXPORT
 
-// The host path of a guest path as a new string, or a new reference to `path` when it stays as it is.
 CFStringRef host_string(CFStringRef path, bool follow);
-// The guest path of a host path as a new string, or a new reference to `host` when it stays as it is.
-CFStringRef guest_string(CFStringRef host);
-// A file URL of the host file at the guest path `path`.
+CFURLRef path_url(CFAllocatorRef allocator, const char *path, bool directory);
 CFURLRef host_url(const char *path, bool directory);
-// Whether the host path `host` is a file of the container.
 bool in_container(const char *host);
+CFTypeRef guest_result(CFTypeRef result CF_CONSUMED) CF_RETURNS_RETAINED;
+
+Boolean set_quarantine(CFURLRef url, CFTypeRef value, CFErrorRef *error);
+Boolean copy_quarantine(CFURLRef url, CFTypeRef *value, CFErrorRef *error);
+Class url_class(void);
+void return_url_error(CFErrorRef *error, CFErrorRef failure);
+Boolean _CFURLCacheResourcePropertiesForKeys(CFURLRef url, CFArrayRef keys, CFErrorRef *error);
 
 bool guest_home(char home[PATH_MAX]);
 bool user_home(const char *name, char home[PATH_MAX]);
