@@ -93,7 +93,7 @@ SEC OSStatus SecCertificateGetData(SecCertificateRef cert, CSSM_DATA_PTR data) {
 }
 
 SEC OSStatus SecCertificateAddToKeychain(SecCertificateRef cert, SecKeychainRef keychain) {
-    return addSecurityObject(keychainPath(keychain), Obj(cert), nil, NULL);
+    return addSecurityObject(keychainPath(keychain), Obj(cert), nil, 0, 0, NULL);
 }
 
 static NSString *normalizedAlias(NSString *name) {
@@ -116,7 +116,7 @@ SEC OSStatus SecKeychainSearchCreateForCertificateByEmail(CFTypeRef refs, const 
     NSString *alias = email ? normalizedAlias(@(email)) : nil;
     for (id ref in results) {
         itemRead(ref, false, ^OSStatus(NSMutableDictionary *record) {
-            SecCertificateRef cert = Ref(SecCertificateRef, itemObject(record));
+            SecCertificateRef cert = Ref(SecCertificateRef, itemObject(ref, record));
             if (!cert) {
                 return errSecDecode;
             }

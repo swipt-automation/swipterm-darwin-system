@@ -40,12 +40,17 @@ OSStatus itemAdd(NSString *path, SecItemClass type, NSDictionary *attrs, NSData 
 OSStatus itemSearch(CFTypeRef refs, SecItemClass type, NSDictionary *attrs, NSMutableArray *results);
 NSDictionary *itemReference(id value);
 OSStatus itemRead(id ref, bool write, OSStatus (^body)(NSMutableDictionary *item));
-id itemObject(NSDictionary *record);
+id itemObject(NSDictionary *ref, NSDictionary *record);
+NSDictionary *objectReference(id object);
+void setObjectReference(id object, NSDictionary *ref);
+bool keyExtractable(NSDictionary *record);
+void upgradeAccess(NSMutableDictionary *record);
 id itemAccess(NSString *label, NSArray *apps);
-bool itemAuthorized(NSDictionary *record);
+id updatedAccess(NSArray *existing, id replacement, bool allowPartitionChange);
+bool itemAuthorized(NSDictionary *record, CSSM_ACL_AUTHORIZATION_TAG action);
 NSData *certificateData(SecCertificateRef cert);
 SecCertificateRef certificateFromData(NSData *data) CF_RETURNS_RETAINED;
-OSStatus addSecurityObject(NSString *path, id object, id access, NSDictionary **result);
+OSStatus addSecurityObject(NSString *path, id object, id access, CSSM_KEYUSE usage, uint32 flags, NSDictionary **result);
 NSString *guestExecutable(pid_t pid);
 bool userTrustSettingsEnabled(void);
 // Host(name) is the implementation of iOS for a function that this library replaces.

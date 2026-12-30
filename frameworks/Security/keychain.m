@@ -216,8 +216,15 @@ static OSStatus transaction(NSString *path, NSData *password, bool write, NSData
             }
         }
         NSMutableDictionary *db = decodeStore(cryptDatabase(false, key, header[@"nonce"], header[@"payload"], salt));
-        if (!db || !itemAuthorized(db)) {
+        if (!db) {
             return errSecAuthFailed;
+        }
+        upgradeAccess(db);
+        if (!itemAuthorized(db, CSSM_ACL_AUTHORIZATION_DECRYPT)) {
+            return errSecAuthFailed;
+        }
+        for (NSMutableDictionary *record in [db[@"items"] allValues]) {
+            upgradeAccess(record);
         }
         OSStatus status = body ? body(db) : 0;
         if (status) {
@@ -660,15 +667,24 @@ SEC OSStatus SecKeychainGetKeychainVersion(SecKeychainRef ref, UInt32 *version) 
 }
 
 SEC OSStatus SecKeychainCopyAccess(SecKeychainRef ref, SecAccessRef *out) {
+    if (!out) {
+        return errSecParam;
+    }
     return keychainRead(keychainPath(ref), false, ^OSStatus(NSMutableDictionary *db) {
-        *out = CopyRef(SecAccessRef, db[@"access"]);
+        *out = CopyRef(SecAccessRef, db[@"access"] ?: itemAccess(keychainPath(ref), nil));
         return 0;
     });
 }
 
 SEC OSStatus SecKeychainSetAccess(SecKeychainRef ref, SecAccessRef access) {
+    if (!access) {
+        return errSecParam;
+    }
     return keychainRead(keychainPath(ref), true, ^OSStatus(NSMutableDictionary *db) {
-        db[@"access"] = Obj(access);
+        if (!itemAuthorized(db, CSSM_ACL_AUTHORIZATION_CHANGE_ACL)) {
+            return errSecAuthFailed;
+        }
+        db[@"access"] = updatedAccess(db[@"access"], Obj(access), false);
         return 0;
     });
 }

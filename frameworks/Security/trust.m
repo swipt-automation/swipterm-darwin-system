@@ -499,7 +499,7 @@ static OSStatus addKeychainCertificates(SecTrustRef trust, CFTypeRef refs) {
                 if ([record[@"class"] unsignedIntValue] != kSecCertificateItemClass) {
                     continue;
                 }
-                id cert = itemObject(record);
+                id cert = itemObject(nil, record);
                 if (cert) {
                     [certificates addObject:cert];
                 }

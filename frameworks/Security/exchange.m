@@ -11,6 +11,7 @@ SEC const CFStringRef kSecImportExportAccess = CFSTR("access");
 SEC const CFStringRef kSecImportToMemoryOnly = CFSTR("memory");
 
 static id legacyKey(EVP_PKEY *key, bool privateKey);
+static char objectSource;
 
 static SecKeyRef createKey(NSData *bits, id type, id keyClass) {
     if ([type intValue] == CSSM_ALGID_DSA || [type intValue] == CSSM_ALGID_DH) {
@@ -67,7 +68,7 @@ static id nativeKey(EVP_PKEY *key, bool privateKey) {
 
 static EVP_PKEY *externalKey(SecKeyRef key, bool *privateKey) {
     NSDictionary *attrs = CFBridgingRelease(SecKeyCopyAttributes(key));
-    NSData *bits = CFBridgingRelease(SecKeyCopyExternalRepresentation(key, NULL));
+    NSData *bits = CFBridgingRelease(Host(SecKeyCopyExternalRepresentation)(key, NULL));
     if (!bits.length) {
         return NULL;
     }
@@ -123,14 +124,18 @@ static X509 *externalCertificate(SecCertificateRef cert) {
     return d2i_X509(NULL, &bytes, der.length);
 }
 
-id itemObject(NSDictionary *record) {
+id itemObject(NSDictionary *ref, NSDictionary *record) {
     unsigned type = [record[@"class"] unsignedIntValue];
     NSData *data = record[@"data"];
     if (!data) {
         return nil;
     }
     if (type == kSecCertificateItemClass) {
-        return CFBridgingRelease(certificateFromData(data));
+        id cert = CFBridgingRelease(certificateFromData(data));
+        if (cert && ref) {
+            setObjectReference(cert, ref);
+        }
+        return cert;
     }
     if (type != kSecPrivateKeyItemClass && type != kSecPublicKeyItemClass) {
         return nil;
@@ -142,8 +147,110 @@ id itemObject(NSDictionary *record) {
     if (!kind) {
         return nil;
     }
-    return CFBridgingRelease(createKey(
-        data, kind, type == kSecPrivateKeyItemClass ? Obj(kSecAttrKeyClassPrivate) : Obj(kSecAttrKeyClassPublic)));
+    bool privateKey = type == kSecPrivateKeyItemClass;
+    id key = CFBridgingRelease(
+        createKey(data, kind, privateKey ? Obj(kSecAttrKeyClassPrivate) : Obj(kSecAttrKeyClassPublic)));
+    if (key && ref) {
+        setObjectReference(key, ref);
+    }
+    return key;
+}
+
+NSDictionary *objectReference(id object) {
+    return object ? objc_getAssociatedObject(object, &objectSource) : nil;
+}
+
+void setObjectReference(id object, NSDictionary *ref) {
+    if (object && ref) {
+        objc_setAssociatedObject(object, &objectSource, ref, OBJC_ASSOCIATION_RETAIN);
+    }
+}
+
+bool keyExtractable(NSDictionary *record) {
+    uint32 keyFlags = CSSM_KEYATTR_EXTRACTABLE;
+    [record[@"attrs"][@"flags"] getBytes:&keyFlags length:sizeof(keyFlags)];
+    return (keyFlags & CSSM_KEYATTR_EXTRACTABLE) != 0;
+}
+
+static OSStatus keyAuthorized(SecKeyRef key, CSSM_ACL_AUTHORIZATION_TAG action, CFErrorRef *error) {
+    NSDictionary *ref = objectReference(Obj(key));
+    if (!ref) {
+        return 0;
+    }
+    OSStatus status = itemRead(ref, false, ^OSStatus(NSMutableDictionary *record) {
+        SecItemClass kind = [record[@"class"] unsignedIntValue];
+        if (kind != kSecPrivateKeyItemClass && kind != kSecSymmetricKeyItemClass) {
+            return 0;
+        }
+        if (!itemAuthorized(record, action)) {
+            return errSecAuthFailed;
+        }
+        if (!record[@"data"]) {
+            return errSecInteractionNotAllowed;
+        }
+        if (action == CSSM_ACL_AUTHORIZATION_EXPORT_CLEAR && !keyExtractable(record)) {
+            return errSecDataNotAvailable;
+        }
+        return 0;
+    });
+    if (status && error) {
+        *error = CFErrorCreate(NULL, kCFErrorDomainOSStatus, status, NULL);
+    }
+    return status;
+}
+
+SEC CFDataRef SecKeyCopyExternalRepresentation(SecKeyRef key, CFErrorRef *error) {
+    return !keyAuthorized(key, CSSM_ACL_AUTHORIZATION_EXPORT_CLEAR, error)
+               ? Host(SecKeyCopyExternalRepresentation)(key, error)
+               : NULL;
+}
+
+SEC CFDictionaryRef SecKeyCopyAttributes(SecKeyRef key) {
+    CFDictionaryRef attributes = Host(SecKeyCopyAttributes)(key);
+    if (!attributes || !objectReference(Obj(key))) {
+        return attributes;
+    }
+    NSDictionary *raw = Obj(attributes);
+    if ([raw[Obj(kSecAttrKeyClass)] isEqual:Obj(kSecAttrKeyClassPublic)]) {
+        return attributes;
+    }
+    NSMutableDictionary *values = [CFBridgingRelease(attributes) mutableCopy];
+    [values removeObjectForKey:Obj(kSecValueData)];
+    return CopyRef(CFDictionaryRef, values);
+}
+
+SEC CFDataRef SecKeyCreateSignature(SecKeyRef key, SecKeyAlgorithm algorithm, CFDataRef data, CFErrorRef *error) {
+    return !keyAuthorized(key, CSSM_ACL_AUTHORIZATION_SIGN, error)
+               ? Host(SecKeyCreateSignature)(key, algorithm, data, error)
+               : NULL;
+}
+
+SEC CFDataRef SecKeyCreateDecryptedData(SecKeyRef key, SecKeyAlgorithm algorithm, CFDataRef data, CFErrorRef *error) {
+    return !keyAuthorized(key, CSSM_ACL_AUTHORIZATION_DECRYPT, error)
+               ? Host(SecKeyCreateDecryptedData)(key, algorithm, data, error)
+               : NULL;
+}
+
+SEC CFDataRef SecKeyCopyKeyExchangeResult(SecKeyRef key, SecKeyAlgorithm algorithm, SecKeyRef publicKey,
+                                          CFDictionaryRef parameters, CFErrorRef *error) {
+    return !keyAuthorized(key, CSSM_ACL_AUTHORIZATION_DERIVE, error)
+               ? Host(SecKeyCopyKeyExchangeResult)(key, algorithm, publicKey, parameters, error)
+               : NULL;
+}
+
+extern OSStatus SecKeyRawSign(SecKeyRef, SecPadding, const uint8_t *, size_t, uint8_t *, size_t *);
+extern OSStatus SecKeyDecrypt(SecKeyRef, SecPadding, const uint8_t *, size_t, uint8_t *, size_t *);
+
+SEC OSStatus SecKeyRawSign(SecKeyRef key, SecPadding padding, const uint8_t *data, size_t length, uint8_t *signature,
+                           size_t *size) {
+    OSStatus status = keyAuthorized(key, CSSM_ACL_AUTHORIZATION_SIGN, NULL);
+    return status ? status : Host(SecKeyRawSign)(key, padding, data, length, signature, size);
+}
+
+SEC OSStatus SecKeyDecrypt(SecKeyRef key, SecPadding padding, const uint8_t *data, size_t length, uint8_t *plain,
+                           size_t *size) {
+    OSStatus status = keyAuthorized(key, CSSM_ACL_AUTHORIZATION_DECRYPT, NULL);
+    return status ? status : Host(SecKeyDecrypt)(key, padding, data, length, plain, size);
 }
 
 static NSMutableDictionary *keyRecordAttributes(NSDictionary *values) {
@@ -159,7 +266,8 @@ static NSMutableDictionary *keyRecordAttributes(NSDictionary *values) {
 extern CFDataRef SecCertificateCopyPublicKeySHA1Digest(SecCertificateRef);
 extern CFDataRef SecCertificateGetSubjectKeyID(SecCertificateRef);
 
-OSStatus addSecurityObject(NSString *path, id object, id access, NSDictionary **result) {
+OSStatus addSecurityObject(NSString *path, id object, id access, CSSM_KEYUSE usage, uint32 flags,
+                           NSDictionary **result) {
     CFTypeID type = CFGetTypeID(Ref(CFTypeRef, object));
     if (type == SecIdentityGetTypeID()) {
         SecIdentityRef identity = Ref(SecIdentityRef, object);
@@ -171,9 +279,9 @@ OSStatus addSecurityObject(NSString *path, id object, id access, NSDictionary **
         }
         status = SecIdentityCopyPrivateKey(identity, &key);
         if (!status) {
-            status = addSecurityObject(path, Obj(key), access, NULL);
+            status = addSecurityObject(path, Obj(key), access, usage, flags, NULL);
             if (!status || status == errSecDuplicateItem) {
-                status = addSecurityObject(path, Obj(cert), nil, result);
+                status = addSecurityObject(path, Obj(cert), nil, 0, 0, result);
             }
             CFRelease(key);
         }
@@ -196,18 +304,40 @@ OSStatus addSecurityObject(NSString *path, id object, id access, NSDictionary **
         attrs[@"skid"] = Obj(SecCertificateGetSubjectKeyID(cert));
     } else if (type == SecKeyGetTypeID()) {
         SecKeyRef key = Ref(SecKeyRef, object);
+        if ([objectReference(Obj(key))[@"keychain"] isEqual:path]) {
+            return errSecDuplicateItem;
+        }
         NSDictionary *values = CFBridgingRelease(SecKeyCopyAttributes(key));
-        bytes = CFBridgingRelease(SecKeyCopyExternalRepresentation(key, NULL));
+        CFErrorRef err = NULL;
+        bytes = CFBridgingRelease(SecKeyCopyExternalRepresentation(key, &err));
         if (!bytes) {
-            return errSecDataNotAvailable;
+            OSStatus code = err ? (OSStatus)CFErrorGetCode(err) : errSecDataNotAvailable;
+            if (err) {
+                CFRelease(err);
+            }
+            return code;
         }
         kind = [values[Obj(kSecAttrKeyClass)] isEqual:Obj(kSecAttrKeyClassPrivate)] ? kSecPrivateKeyItemClass
                                                                                     : kSecPublicKeyItemClass;
         [attrs addEntriesFromDictionary:keyRecordAttributes(values)];
+        if (usage) {
+            attrs[@"usage"] = [NSData dataWithBytes:&usage length:sizeof(usage)];
+        }
+        if (flags) {
+            attrs[@"flags"] = [NSData dataWithBytes:&flags length:sizeof(flags)];
+        }
     } else {
         return errSecParam;
     }
-    return itemAdd(path, kind, attrs, bytes, access, result);
+    NSDictionary *inserted = nil;
+    OSStatus status = itemAdd(path, kind, attrs, bytes, kind == kSecCertificateItemClass ? nil : access, &inserted);
+    if (!status && inserted) {
+        setObjectReference(object, inserted);
+        if (result) {
+            *result = inserted;
+        }
+    }
+    return status;
 }
 
 static NSString *passwordString(CFTypeRef value, SecKeyImportExportFlags flags) {
@@ -221,13 +351,42 @@ static NSString *passwordString(CFTypeRef value, SecKeyImportExportFlags flags) 
     return password;
 }
 
-static OSStatus storeObjects(NSArray *objects, SecKeychainRef keychain, SecAccessRef access) {
+static NSDictionary *findExistingInKeychain(NSString *path, id object) {
+    CFTypeID type = CFGetTypeID(Ref(CFTypeRef, object));
+    bool cert = type == SecCertificateGetTypeID();
+    NSData *data = cert ? certificateData(Ref(SecCertificateRef, object))
+                        : CFBridgingRelease(Host(SecKeyCopyExternalRepresentation)(Ref(SecKeyRef, object), NULL));
+    if (!data) {
+        return nil;
+    }
+    NSMutableArray *results = [NSMutableArray array];
+    itemSearch(Ref(CFTypeRef, path), cert ? kSecCertificateItemClass : 0, @{}, results);
+    for (NSDictionary *ref in results) {
+        if (!itemRead(ref, false, ^OSStatus(NSMutableDictionary *item) {
+                return [item[@"data"] isEqual:data] ? 0 : errSecItemNotFound;
+            })) {
+            return ref;
+        }
+    }
+    return nil;
+}
+
+static OSStatus storeObjects(NSArray *objects, SecKeychainRef keychain, SecAccessRef access, CSSM_KEYUSE usage,
+                             uint32 flags) {
     if (!keychain) {
         return 0;
     }
+    NSString *path = keychainPath(keychain);
     for (id object in objects) {
-        OSStatus status = addSecurityObject(keychainPath(keychain), object, Obj(access), NULL);
-        if (status && status != errSecDuplicateItem) {
+        OSStatus status = addSecurityObject(path, object, Obj(access), usage, flags, NULL);
+        if (status == errSecDuplicateItem) {
+            NSDictionary *existing = findExistingInKeychain(path, object);
+            if (existing) {
+                setObjectReference(object, existing);
+            }
+            continue;
+        }
+        if (status) {
             return status;
         }
     }
@@ -276,11 +435,11 @@ SEC OSStatus SecPKCS12Import(CFDataRef input, CFDictionaryRef options, CFArrayRe
         return status;
     }
     if (![opts[@"memory"] boolValue]) {
-        NSString *path = opts[@"keychain"] ?: keychainPath(NULL);
+        NSString *path = keychainPath(Ref(SecKeychainRef, opts[@"keychain"]));
         if (!path) {
             return errSecNoDefaultKeychain;
         }
-        status = storeObjects(objects, Ref(SecKeychainRef, path), Ref(SecAccessRef, opts[@"access"]));
+        status = storeObjects(objects, Ref(SecKeychainRef, path), Ref(SecAccessRef, opts[@"access"]), 0, 0);
         if (status) {
             return status;
         }
@@ -308,7 +467,9 @@ SEC OSStatus SecPKCS12Import(CFDataRef input, CFDictionaryRef options, CFArrayRe
         }
         CFRelease(policy);
     }
-    *out = CopyRef(CFArrayRef, @[ entry ]);
+    if (out) {
+        *out = CopyRef(CFArrayRef, @[ entry ]);
+    }
     return 0;
 }
 
@@ -402,9 +563,55 @@ static OSStatus writePKCS7(BIO *bio, NSArray *objects, bool pem) {
     return ok ? 0 : errSecUnknownFormat;
 }
 
-SEC OSStatus SecItemImport(CFDataRef input, CFStringRef filename, SecExternalFormat *format, SecExternalItemType *type,
-                           SecItemImportExportFlags flags, const SecItemImportExportKeyParameters *params,
-                           SecKeychainRef keychain, CFArrayRef *out) {
+static CSSM_KEYUSE importKeyUsage(CFArrayRef usageArray) {
+    if (!usageArray) {
+        return 0;
+    }
+    CSSM_KEYUSE usage = 0;
+    for (id item in Obj(usageArray)) {
+        if ([item isEqual:Obj(kSecAttrCanSign)]) {
+            usage |= CSSM_KEYUSE_SIGN;
+        } else if ([item isEqual:Obj(kSecAttrCanVerify)]) {
+            usage |= CSSM_KEYUSE_VERIFY;
+        } else if ([item isEqual:Obj(kSecAttrCanDecrypt)]) {
+            usage |= CSSM_KEYUSE_DECRYPT;
+        } else if ([item isEqual:Obj(kSecAttrCanEncrypt)]) {
+            usage |= CSSM_KEYUSE_ENCRYPT;
+        } else if ([item isEqual:Obj(kSecAttrCanWrap)]) {
+            usage |= CSSM_KEYUSE_WRAP;
+        } else if ([item isEqual:Obj(kSecAttrCanUnwrap)]) {
+            usage |= CSSM_KEYUSE_UNWRAP;
+        } else if ([item isEqual:Obj(kSecAttrCanDerive)]) {
+            usage |= CSSM_KEYUSE_DERIVE;
+        }
+    }
+    return usage;
+}
+
+static uint32 importKeyAttributes(CFArrayRef attributesArray) {
+    if (!attributesArray) {
+        return 0;
+    }
+    uint32 flags = 0;
+    for (id item in Obj(attributesArray)) {
+        if ([item isEqual:Obj(kSecAttrIsSensitive)]) {
+            flags |= CSSM_KEYATTR_SENSITIVE;
+        } else if ([item isEqual:Obj(kSecAttrIsExtractable)]) {
+            flags |= CSSM_KEYATTR_EXTRACTABLE;
+        } else if ([item isEqual:Obj(kSecAttrIsPermanent)]) {
+            flags |= CSSM_KEYATTR_PERMANENT;
+        }
+    }
+    if (!(flags & CSSM_KEYATTR_EXTRACTABLE)) {
+        flags |= CSSM_KEYATTR_SENSITIVE;
+    }
+    return flags;
+}
+
+static OSStatus importItems(CFDataRef input, CFStringRef filename, SecExternalFormat *format, SecExternalItemType *type,
+                            SecItemImportExportFlags flags, CFTypeRef passphrase, SecKeyImportExportFlags keyFlags,
+                            SecAccessRef accessRef, CSSM_KEYUSE keyUsage, uint32 keyAttributes,
+                            SecKeychainRef keychain, CFArrayRef *out) {
     (void)filename;
     (void)flags;
     NSData *data = Obj(input);
@@ -414,11 +621,11 @@ SEC OSStatus SecItemImport(CFDataRef input, CFStringRef filename, SecExternalFor
     SecExternalFormat encoding = format ? *format : kSecFormatUnknown;
     SecExternalItemType kind = kSecItemTypeUnknown;
     NSMutableArray *objects = [NSMutableArray array];
-    NSString *password = params ? passwordString(params->passphrase, 0) : nil;
+    NSString *password = passwordString(passphrase, 0);
     if (encoding == kSecFormatPKCS12 || encoding == kSecFormatUnknown) {
         OSStatus status = parseP12(data, password, objects);
-        if (status == errSecAuthFailed && params && (params->flags & kSecKeySecurePassphrase)) {
-            password = passwordString(NULL, params->flags);
+        if (status == errSecAuthFailed && (keyFlags & kSecKeySecurePassphrase)) {
+            password = passwordString(NULL, keyFlags);
             [objects removeAllObjects];
             status = parseP12(data, password, objects);
         }
@@ -437,10 +644,10 @@ SEC OSStatus SecItemImport(CFDataRef input, CFStringRef filename, SecExternalFor
         }
     }
     if (!objects.count) {
-        NSString *pem = [[NSString alloc] initWithData:data encoding:NSASCIIStringEncoding];
+        NSString *pem = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
         if ([pem containsString:@"-----BEGIN "]) {
-            if ([pem containsString:@"ENCRYPTED"] && !password && params) {
-                password = passwordString(NULL, params->flags);
+            if ([pem containsString:@"ENCRYPTED"] && !password) {
+                password = passwordString(NULL, keyFlags);
             }
             for (NSString *part in [pem componentsSeparatedByString:@"-----BEGIN "]) {
                 if (![part containsString:@"-----END "]) {
@@ -456,6 +663,17 @@ SEC OSStatus SecItemImport(CFDataRef input, CFStringRef filename, SecExternalFor
                     }
                     X509_free(cert);
                     kind = kSecItemTypeCertificate;
+                } else if ([part hasPrefix:@"RSA PUBLIC KEY"]) {
+                    RSA *rsa = PEM_read_bio_RSAPublicKey(bio, NULL, pemPassword, NULL);
+                    EVP_PKEY *key = rsa ? EVP_PKEY_new() : NULL;
+                    if (key && !EVP_PKEY_set1_RSA(key, rsa)) {
+                        EVP_PKEY_free(key);
+                        key = NULL;
+                    }
+                    RSA_free(rsa);
+                    object = nativeKey(key, false);
+                    EVP_PKEY_free(key);
+                    kind = kSecItemTypePublicKey;
                 } else {
                     bool priv = ![part hasPrefix:@"PUBLIC KEY"];
                     EVP_PKEY *key = priv ? PEM_read_bio_PrivateKey(bio, NULL, pemPassword, (void *)password.UTF8String)
@@ -472,8 +690,8 @@ SEC OSStatus SecItemImport(CFDataRef input, CFStringRef filename, SecExternalFor
             }
         } else {
             id object = decodeDER(data, password, &kind);
-            if (!object && params && (params->flags & kSecKeySecurePassphrase)) {
-                object = decodeDER(data, passwordString(NULL, params->flags), &kind);
+            if (!object && (keyFlags & kSecKeySecurePassphrase)) {
+                object = decodeDER(data, passwordString(NULL, keyFlags), &kind);
             }
             if (object) {
                 [objects addObject:object];
@@ -486,7 +704,7 @@ SEC OSStatus SecItemImport(CFDataRef input, CFStringRef filename, SecExternalFor
                    : kind == kSecItemTypeCertificate ? kSecFormatX509Cert
                                                      : kSecFormatOpenSSL;
     }
-    OSStatus status = storeObjects(objects, keychain, params ? params->accessRef : NULL);
+    OSStatus status = storeObjects(objects, keychain, accessRef, keyUsage, keyAttributes);
     if (status) {
         return status;
     }
@@ -501,6 +719,15 @@ SEC OSStatus SecItemImport(CFDataRef input, CFStringRef filename, SecExternalFor
         *out = CopyRef(CFArrayRef, objects);
     }
     return 0;
+}
+
+SEC OSStatus SecItemImport(CFDataRef input, CFStringRef filename, SecExternalFormat *format, SecExternalItemType *type,
+                           SecItemImportExportFlags flags, const SecItemImportExportKeyParameters *params,
+                           SecKeychainRef keychain, CFArrayRef *out) {
+    return importItems(input, filename, format, type, flags, params ? params->passphrase : NULL,
+                       params ? params->flags : 0, params ? params->accessRef : NULL,
+                       params ? importKeyUsage(params->keyUsage) : 0,
+                       params ? importKeyAttributes(params->keyAttributes) : 0, keychain, out);
 }
 
 static OSStatus writePKCS12(BIO *bio, NSArray *objects, NSString *password) {
@@ -549,54 +776,61 @@ done:
 SEC OSStatus SecItemExport(CFTypeRef input, SecExternalFormat format, SecItemImportExportFlags flags,
                            const SecItemImportExportKeyParameters *params, CFDataRef *out) {
     NSArray *items = CFGetTypeID(input) == CFArrayGetTypeID() ? Obj(input) : @[ Obj(input) ];
+    bool wrap = format == kSecFormatWrappedPKCS8 || format == kSecFormatWrappedOpenSSL || format == kSecFormatPKCS12;
+    CSSM_ACL_AUTHORIZATION_TAG action =
+        wrap ? CSSM_ACL_AUTHORIZATION_EXPORT_WRAPPED : CSSM_ACL_AUTHORIZATION_EXPORT_CLEAR;
     NSMutableArray *objects = [NSMutableArray array];
     for (id item in items) {
         __block id value = item;
         if ([item isKindOfClass:NSDictionary.class]) {
             OSStatus status = itemRead(item, false, ^OSStatus(NSMutableDictionary *record) {
-                if (!itemAuthorized(record)) {
-                    return errSecAuthFailed;
-                }
-                if (!record[@"data"]) {
-                    return errSecInteractionNotAllowed;
-                }
-                if (record[@"attrs"][@"flags"]) {
-                    uint32 flags;
-                    [record[@"attrs"][@"flags"] getBytes:&flags length:sizeof(flags)];
-                    if (!(flags & CSSM_KEYATTR_EXTRACTABLE)) {
-                        return errSecDataNotAvailable;
-                    }
-                }
-                value = itemObject(record);
-                return value ? 0 : errSecInvalidItemRef;
+                value = itemObject(item, record);
+                return value ? 0 : record[@"data"] ? errSecInvalidItemRef : errSecInteractionNotAllowed;
             });
             if (status) {
                 return status;
             }
         }
-        CFTypeID type = CFGetTypeID(Ref(CFTypeRef, value));
-        if (type == SecIdentityGetTypeID()) {
-            SecCertificateRef cert = NULL;
+        if (CFGetTypeID(Ref(CFTypeRef, value)) == SecIdentityGetTypeID()) {
+            SecCertificateRef certificate = NULL;
             SecKeyRef key = NULL;
-            if (SecIdentityCopyCertificate(Ref(SecIdentityRef, value), &cert)) {
+            if (SecIdentityCopyCertificate(Ref(SecIdentityRef, value), &certificate)) {
                 return errSecInvalidItemRef;
             }
-            [objects addObject:CFBridgingRelease(cert)];
+            [objects addObject:CFBridgingRelease(certificate)];
             if (SecIdentityCopyPrivateKey(Ref(SecIdentityRef, value), &key)) {
                 return errSecInvalidItemRef;
             }
-            [objects addObject:CFBridgingRelease(key)];
-        } else if (type == SecCertificateGetTypeID() || type == SecKeyGetTypeID()) {
-            [objects addObject:value];
-        } else {
+            value = CFBridgingRelease(key);
+        }
+        CFTypeID type = CFGetTypeID(Ref(CFTypeRef, value));
+        if (type != SecCertificateGetTypeID() && type != SecKeyGetTypeID()) {
             return errSecParam;
         }
+        NSDictionary *source = type == SecKeyGetTypeID() ? objectReference(value) : nil;
+        if (source) {
+            OSStatus status = itemRead(source, false, ^OSStatus(NSMutableDictionary *record) {
+                if ([record[@"class"] unsignedIntValue] == kSecPublicKeyItemClass) {
+                    return 0;
+                }
+                if (!itemAuthorized(record, action)) {
+                    return errSecAuthFailed;
+                }
+                if (!record[@"data"]) {
+                    return errSecInteractionNotAllowed;
+                }
+                return keyExtractable(record) ? 0 : errSecDataNotAvailable;
+            });
+            if (status) {
+                return status;
+            }
+        }
+        [objects addObject:value];
     }
     if (!objects.count) {
         return errSecItemNotFound;
     }
     bool pem = (flags & kSecItemPemArmour) || format == kSecFormatPEMSequence || objects.count > 1;
-    bool wrap = format == kSecFormatWrappedPKCS8 || format == kSecFormatWrappedOpenSSL || format == kSecFormatPKCS12;
     NSString *password = params && wrap ? passwordString(params->passphrase, params->flags) : nil;
     if (wrap && !password) {
         return errSecPassphraseRequired;
@@ -642,7 +876,7 @@ SEC OSStatus SecItemExport(CFTypeRef input, SecExternalFormat format, SecItemImp
             }
         }
     }
-    if (!status) {
+    if (!status && out) {
         char *buffer = NULL;
         long length = BIO_get_mem_data(bio, &buffer);
         *out = CFDataCreate(NULL, (UInt8 *)buffer, length);
@@ -651,31 +885,25 @@ SEC OSStatus SecItemExport(CFTypeRef input, SecExternalFormat format, SecItemImp
     return status;
 }
 
-static SecItemImportExportKeyParameters convertParams(const SecKeyImportExportParameters *params) {
-    return (SecItemImportExportKeyParameters){.version = params->version,
-                                              .flags = params->flags,
-                                              .passphrase = params->passphrase,
-                                              .alertTitle = params->alertTitle,
-                                              .alertPrompt = params->alertPrompt,
-                                              .accessRef = params->accessRef};
-}
-
 SEC OSStatus SecKeychainItemImport(CFDataRef data, CFStringRef filename, SecExternalFormat *format,
                                    SecExternalItemType *type, SecItemImportExportFlags flags,
                                    const SecKeyImportExportParameters *params, SecKeychainRef keychain,
                                    CFArrayRef *out) {
-    SecItemImportExportKeyParameters converted;
-    if (params) {
-        converted = convertParams(params);
-    }
-    return SecItemImport(data, filename, format, type, flags, params ? &converted : NULL, keychain, out);
+    return importItems(data, filename, format, type, flags, params ? params->passphrase : NULL,
+                       params ? params->flags : 0, params ? params->accessRef : NULL,
+                       params ? params->keyUsage : 0, params ? params->keyAttributes : 0, keychain, out);
 }
 
 SEC OSStatus SecKeychainItemExport(CFTypeRef input, SecExternalFormat format, SecItemImportExportFlags flags,
                                    const SecKeyImportExportParameters *params, CFDataRef *out) {
     SecItemImportExportKeyParameters converted;
     if (params) {
-        converted = convertParams(params);
+        converted = (SecItemImportExportKeyParameters){.version = params->version,
+                                                       .flags = params->flags,
+                                                       .passphrase = params->passphrase,
+                                                       .alertTitle = params->alertTitle,
+                                                       .alertPrompt = params->alertPrompt,
+                                                       .accessRef = params->accessRef};
     }
     return SecItemExport(input, format, flags, params ? &converted : NULL, out);
 }
@@ -843,6 +1071,8 @@ SEC OSStatus SecKeyCreatePair(SecKeychainRef chain, CSSM_ALGORITHMS algorithm, u
     if ((publicAttrs | privateAttrs) & CSSM_KEYATTR_PERMANENT) {
         NSString *path = keychainPath(chain);
         NSMutableArray *refs = [NSMutableArray array];
+        __block NSDictionary *pubRef = nil;
+        __block NSDictionary *privRef = nil;
         OSStatus status = keychainRead(path, true, ^OSStatus(NSMutableDictionary *db) {
             for (id key in @[ pub, priv ]) {
                 uint32 flags = key == pub ? publicAttrs : privateAttrs;
@@ -865,6 +1095,11 @@ SEC OSStatus SecKeyCreatePair(SecKeychainRef chain, CSSM_ALGORITHMS algorithm, u
                 if (result) {
                     return result;
                 }
+                if (key == pub) {
+                    pubRef = ref;
+                } else {
+                    privRef = ref;
+                }
                 [refs addObject:ref];
             }
             return 0;
@@ -872,6 +1107,8 @@ SEC OSStatus SecKeyCreatePair(SecKeychainRef chain, CSSM_ALGORITHMS algorithm, u
         if (status) {
             return status;
         }
+        setObjectReference(pub, pubRef);
+        setObjectReference(priv, privRef);
         for (id ref in refs) {
             keychainEvent(kSecAddEvent, path, ref);
         }
