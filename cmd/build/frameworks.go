@@ -242,6 +242,7 @@ var frameworks = common.Map([]wrapper{
 			"_AXUIElementCreateSystemWide", "_AXUIElementGetPid", "_AXUIElementGetTypeID", "_AXUIElementPerformAction",
 			"_AXUIElementSetAttributeValue", "_AXValueCreate", "_AXValueGetType", "_AXValueGetTypeID", "_AXValueGetValue",
 		},
+		links: []string{"CoreFoundation"},
 	},
 	{
 		installName: publicFrameworks + "ApplicationServices.framework/Versions/A/ApplicationServices",
