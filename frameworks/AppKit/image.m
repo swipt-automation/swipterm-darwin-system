@@ -1,6 +1,7 @@
 #import "drawing.h"
 #import <ImageIO/ImageIO.h>
 #import <objc/runtime.h>
+#include <dlfcn.h>
 
 @interface NSBitmapImageRep (Data)
 + (NSArray<NSString *> *)imageTypes;
@@ -485,6 +486,10 @@ static NSString *const image_extensions[] = {@"tiff", @"tif", @"png", @"icns", @
     if (!url) {
         return nil;
     }
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dlopen("/System/Library/PrivateFrameworks/CoreUI.framework/Versions/A/CoreUI", RTLD_LAZY);
+    });
     CUICatalog *catalog = [(CUICatalog *)[objc_lookUpClass("CUICatalog") alloc] initWithURL:url error:NULL];
     NSImage *image = nil;
     NSArray<NSString *> *appearances = catalog.appearanceNames;

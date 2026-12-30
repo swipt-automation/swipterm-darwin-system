@@ -1,13 +1,10 @@
 #include "corefoundation.h"
 
 #include <errno.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mount.h>
 #include <sys/xattr.h>
-#include <unistd.h>
 
 EXPORT const CFStringRef kCFURLQuarantinePropertiesKey = CFSTR("NSURLQuarantinePropertiesKey");
 EXPORT const CFStringRef NSURLQuarantinePropertiesKey = CFSTR("NSURLQuarantinePropertiesKey");
@@ -21,20 +18,9 @@ static Boolean quarantine_fail(CFErrorRef *error, int code) {
     return false;
 }
 
-static bool quarantine_guest_path(CFURLRef url, char guest[PATH_MAX]) {
-    char host[PATH_MAX];
-    if (url == nullptr || !HOST(CFURLGetFileSystemRepresentation)(url, true, (UInt8 *)host, sizeof(host))) {
-        return false;
-    }
-    return swipterm_path_to_guest(host, guest) || host[0] == '/';
-}
-
-EXPORT Boolean CFURLSetResourcePropertyForKey(CFURLRef url, CFStringRef key, CFTypeRef value, CFErrorRef *error) {
-    if (key == nullptr || !CFEqual(key, kCFURLQuarantinePropertiesKey)) {
-        return HOST(CFURLSetResourcePropertyForKey)(url, key, value, error);
-    }
+Boolean set_quarantine(CFURLRef url, CFTypeRef value, CFErrorRef *error) {
     char path[PATH_MAX];
-    if (!quarantine_guest_path(url, path)) {
+    if (!CFURLGetFileSystemRepresentation(url, true, (UInt8 *)path, sizeof(path))) {
         return quarantine_fail(error, EINVAL);
     }
     if (value == nullptr || value == kCFNull) {
@@ -71,45 +57,9 @@ EXPORT Boolean CFURLSetResourcePropertyForKey(CFURLRef url, CFStringRef key, CFT
     return setxattr(path, quarantine_attribute, data, (size_t)length, 0, 0) == 0 || quarantine_fail(error, errno);
 }
 
-// The host answers for the volume that holds the files, whatever they are mounted as.
-static CFTypeRef guest_volume_property(CFURLRef url, CFStringRef key, CFTypeRef host) {
+Boolean copy_quarantine(CFURLRef url, CFTypeRef *value, CFErrorRef *error) {
     char path[PATH_MAX];
-    if (host == nullptr || !CFEqual(key, kCFURLVolumeIsReadOnlyKey) || !quarantine_guest_path(url, path)) {
-        return host;
-    }
-    int fd = open(path, O_EVTONLY | O_SYMLINK | O_CLOEXEC);
-    struct statfs info;
-    bool found = fd >= 0 && fstatfs(fd, &info) == 0;
-    if (fd >= 0) {
-        close(fd);
-    }
-    return !found ? host : (info.f_flags & MNT_RDONLY) != 0 ? kCFBooleanTrue : kCFBooleanFalse;
-}
-
-EXPORT CFDictionaryRef CFURLCopyResourcePropertiesForKeys(CFURLRef url, CFArrayRef keys, CFErrorRef *error) {
-    CFDictionaryRef properties = HOST(CFURLCopyResourcePropertiesForKeys)(url, keys, error);
-    CFTypeRef host = properties ? CFDictionaryGetValue(properties, kCFURLVolumeIsReadOnlyKey) : nullptr;
-    CFTypeRef guest = guest_volume_property(url, kCFURLVolumeIsReadOnlyKey, host);
-    if (guest == host) {
-        return properties;
-    }
-    CFMutableDictionaryRef result = CFDictionaryCreateMutableCopy(nullptr, 0, properties);
-    CFDictionarySetValue(result, kCFURLVolumeIsReadOnlyKey, guest);
-    CFRelease(properties);
-    return result;
-}
-
-EXPORT Boolean CFURLCopyResourcePropertyForKey(CFURLRef url, CFStringRef key, void *value, CFErrorRef *error) {
-    if (key == nullptr || !CFEqual(key, kCFURLQuarantinePropertiesKey)) {
-        Boolean found = HOST(CFURLCopyResourcePropertyForKey)(url, key, value, error);
-        if (found && value != nullptr) {
-            // Both values of a Boolean live forever.
-            *(CFTypeRef *)value = guest_volume_property(url, key, *(CFTypeRef *)value);
-        }
-        return found;
-    }
-    char path[PATH_MAX];
-    if (!quarantine_guest_path(url, path)) {
+    if (!CFURLGetFileSystemRepresentation(url, true, (UInt8 *)path, sizeof(path))) {
         return quarantine_fail(error, EINVAL);
     }
     char data[1024];
@@ -119,7 +69,7 @@ EXPORT Boolean CFURLCopyResourcePropertyForKey(CFURLRef url, CFStringRef key, vo
     }
     if (size <= 0) {
         if (value != nullptr) {
-            *(CFTypeRef *)value = nullptr;
+            *value = nullptr;
         }
         return true;
     }
@@ -152,7 +102,7 @@ EXPORT Boolean CFURLCopyResourcePropertyForKey(CFURLRef url, CFStringRef key, vo
         }
     }
     if (value != nullptr) {
-        *(CFTypeRef *)value = properties;
+        *value = properties;
     } else {
         CFRelease(properties);
     }

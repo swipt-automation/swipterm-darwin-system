@@ -28,7 +28,7 @@ var frameworks = common.Map([]wrapper{
 			"NSZipFileArchive", "NSXMLNode", "NSXMLElement", "NSXMLDocument", "NSXMLDTD", "NSTask", "NSAppleEventDescriptor",
 			"NSAppleEventManager", "NSAppleScript", "NSDistributedLock", "NSDistributedNotificationCenter",
 		},
-		links:  []string{"CoreFoundation", "libxml2", "libxslt", "libarchive", "libswiftCore"},
+		links:  []string{"CoreFoundation", "libxml2", "libxslt", "libarchive", "libswiftCore", "libswiftDarwin", "libswiftSystem", "libswift_Concurrency"},
 		cflags: []string{"-Wno-unused-parameter", "-iwithsysroot/usr/include/libxml2"},
 	},
 	{
@@ -57,7 +57,7 @@ var frameworks = common.Map([]wrapper{
 		installName: privateFrameworks + "UIFoundation.framework/Versions/A/UIFoundation",
 		standalone:  true,
 		from:        privateFrameworks + "UIFoundation.framework/Versions/A/UIFoundation",
-		links:       []string{"Foundation"},
+		links:       []string{"Foundation", "CoreFoundation"},
 	},
 	{
 		installName: privateFrameworks + "CollectionViewCore.framework/Versions/A/CollectionViewCore",
@@ -82,6 +82,9 @@ var frameworks = common.Map([]wrapper{
 		reexports:   []string{hostPrefix + "/usr/lib/swift/libswiftCoreGraphics.dylib"},
 		links:       []string{"CoreFoundation"},
 	},
+	{installName: publicFrameworks + "ImageIO.framework/Versions/A/ImageIO", links: []string{"CoreFoundation", "CoreGraphics"}},
+	{installName: publicFrameworks + "ColorSync.framework/Versions/A/ColorSync", links: []string{"Foundation", "CoreFoundation"}},
+	{installName: privateFrameworks + "CoreSVG.framework/Versions/A/CoreSVG", links: []string{"CoreFoundation"}},
 	{installName: publicFrameworks + "CoreAudio.framework/Versions/A/CoreAudio", links: []string{"CoreFoundation"}},
 	{installName: publicFrameworks + "QuartzCore.framework/Versions/A/QuartzCore", links: []string{"Foundation"}},
 	{installName: publicFrameworks + "CoreData.framework/Versions/A/CoreData", links: []string{"Foundation"}},

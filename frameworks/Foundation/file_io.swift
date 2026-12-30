@@ -112,9 +112,25 @@ extension CharacterSet {
 }
 
 extension URL {
+    public var standardizedFileURL: URL {
+        @_silgen_name("$s10Foundation3URLV016standardizedFileB0ACvg")
+        get {
+            guard isFileURL else { return self }
+            let path = self.path as NSString
+            guard path.length != 0 else { return self }
+            let parts = path.pathComponents
+            let normalized = parts.contains("..")
+                ? path.standardizingPath
+                : NSString.path(withComponents: parts.filter { $0 != "." })
+            let last = (relativePath as NSString).lastPathComponent
+            return URL(fileURLWithPath: normalized, isDirectory: hasDirectoryPath || last == "." || last == "..")
+        }
+    }
+
     @_silgen_name("$s10Foundation3URLV23resolvingSymlinksInPathACyF")
     public func resolvingSymlinksInPath() -> URL {
-        (self as NSURL).resolvingSymlinksInPath ?? self
+        guard isFileURL, let resolved = (self as NSURL).resolvingSymlinksInPath else { return self }
+        return URL(fileURLWithPath: resolved.path)
     }
 
     @_silgen_name("$s10Foundation3URLV21resolveSymlinksInPathyyF")
@@ -142,5 +158,40 @@ extension AttributedString {
         contentsOf url: URL, including scope: S.Type, options: MarkdownParsingOptions, baseURL: URL?
     ) throws {
         try self.init(markdown: Data(contentsOf: url, options: []), including: scope, options: options, baseURL: baseURL)
+    }
+}
+
+extension FileManager {
+    @nonobjc public func enumerator(
+        at url: URL, includingPropertiesForKeys keys: [URLResourceKey]?, options mask: DirectoryEnumerationOptions,
+        errorHandler handler: ((URL, Error) -> Bool)?
+    ) -> DirectoryEnumerator? {
+        __enumerator(at: url, includingPropertiesForKeys: keys, options: mask,
+                     errorHandler: handler.map { handle in { url, error in handle(url, error) } })
+    }
+
+    public func replaceItemAt(
+        _ originalItemURL: URL, withItemAt newItemURL: URL, backupItemName: String?, options: ItemReplacementOptions
+    ) throws -> URL? {
+        try replaceItemReturningNSURL(originalItemURL, withItemAt: newItemURL,
+                                      backupItemName: backupItemName, options: options) as URL?
+    }
+
+    public func replaceItemAtURL(
+        originalItemURL: NSURL, withItemAtURL newItemURL: NSURL, backupItemName: String?, options: ItemReplacementOptions
+    ) throws -> NSURL? {
+        try replaceItemReturningNSURL(originalItemURL as URL, withItemAt: newItemURL as URL,
+                                      backupItemName: backupItemName, options: options)
+    }
+
+    // Before Swift 4 the URL overload returned NSURL?.
+    @_silgen_name("$sSo13NSFileManagerC10FoundationE13replaceItemAt_04witheF006backupE4Name7optionsSo5NSURLCSgAC3URLV_ALSSSgSo0abE18ReplacementOptionsVtKF")
+    public func replaceItemReturningNSURL(
+        _ originalItemURL: URL, withItemAt newItemURL: URL, backupItemName: String?, options: ItemReplacementOptions
+    ) throws -> NSURL? {
+        var result: NSURL?
+        try replaceItem(at: originalItemURL, withItemAt: newItemURL, backupItemName: backupItemName,
+                        options: options, resultingItemURL: &result)
+        return result
     }
 }

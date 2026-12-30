@@ -81,6 +81,7 @@ xpc_object_t swipterm_launchd_request(xpc_object_t request) XPC_RETURNS_RETAINED
 xpc_connection_t swipterm_xpc_register_listener(const char *name, xpc_connection_t listener) XPC_RETURNS_RETAINED;
 #endif
 
+IMP swipterm_objc_original(Class cls, SEL selector);
 IMP swipterm_objc_route(Class cls, SEL selector, IMP guest_caller);
 
 #ifdef __cplusplus

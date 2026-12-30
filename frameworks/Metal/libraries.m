@@ -1,6 +1,7 @@
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
-#import "swipterm.h"
+#import "file_url.h"
+#include <errno.h>
 
 bool metal_library_slice(const uint8_t *, size_t, size_t *, size_t *);
 bool metal_retarget_library(uint8_t *, size_t);
@@ -40,11 +41,31 @@ static id load_data(id device, SEL cmd, dispatch_data_t data, NSError **error) N
 }
 
 static id (*from_url)(id, SEL, NSURL *, NSError **) NS_RETURNS_RETAINED;
+static id (*from_dynamic)(id, SEL, NSURL *, NSError **) NS_RETURNS_RETAINED;
 
-static id load_url(id device, SEL cmd, NSURL *url, NSError **error) NS_RETURNS_RETAINED {
-    dispatch_data_t data = translated_file(url, false);
-    return data ? from_data(device, @selector(newLibraryWithData:error:), data, error)
-                : from_url(device, cmd, url, error);
+static id load_url(id<MTLDevice> device, SEL cmd, NSURL *url, NSError **error) NS_RETURNS_RETAINED {
+    bool dynamic = cmd == @selector(newDynamicLibraryWithURL:error:);
+    dispatch_data_t data = translated_file(url, dynamic);
+    if (data) {
+        id<MTLLibrary> library = from_data(device, @selector(newLibraryWithData:error:), data, error);
+        if (dynamic && library) {
+            return [device newDynamicLibrary:library error:error];
+        }
+        return library;
+    }
+    NSURL *target = resource_url(url, true);
+    if (!target && url) {
+        if (error) {
+            *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
+        }
+        return nil;
+    }
+    NSError *failure = nil;
+    id result = (dynamic ? from_dynamic : from_url)(device, cmd, target, error ? &failure : nullptr);
+    if (failure) {
+        *error = guest_file_error(failure);
+    }
+    return result;
 }
 
 static id load_path(id device, SEL, NSString *path, NSError **error) NS_RETURNS_RETAINED {
@@ -59,8 +80,15 @@ static id (*from_bundle)(id, SEL, NSBundle *, NSError **) NS_RETURNS_RETAINED;
 
 static id load_bundle(id device, SEL cmd, NSBundle *bundle, NSError **error) NS_RETURNS_RETAINED {
     dispatch_data_t data = bundle_library(bundle);
-    return data ? from_data(device, @selector(newLibraryWithData:error:), data, error)
-                : from_bundle(device, cmd, bundle, error);
+    if (data) {
+        return from_data(device, @selector(newLibraryWithData:error:), data, error);
+    }
+    NSError *failure = nil;
+    id result = from_bundle(device, cmd, bundle, error ? &failure : nullptr);
+    if (failure) {
+        *error = guest_file_error(failure);
+    }
+    return result;
 }
 
 static id (*from_default)(id, SEL) NS_RETURNS_RETAINED;
@@ -70,17 +98,6 @@ static id load_default(id device, SEL cmd) NS_RETURNS_RETAINED {
     return data ? from_data(device, @selector(newLibraryWithData:error:), data, NULL) : from_default(device, cmd);
 }
 
-static id (*from_dynamic)(id, SEL, NSURL *, NSError **) NS_RETURNS_RETAINED;
-
-static id load_dynamic(id<MTLDevice> device, SEL cmd, NSURL *url, NSError **error) NS_RETURNS_RETAINED {
-    dispatch_data_t data = translated_file(url, true);
-    if (!data) {
-        return from_dynamic(device, cmd, url, error);
-    }
-    id<MTLLibrary> library = from_data(device, @selector(newLibraryWithData:error:), data, error);
-    return library ? [device newDynamicLibrary:library error:error] : nil;
-}
-
 void metal_device_libraries(Class cls) {
 #define ROUTE(method, name) from_##name = (void *)swipterm_objc_route(cls, @selector(method), (IMP)load_##name)
     ROUTE(newLibraryWithData:error:, data);
@@ -88,5 +105,5 @@ void metal_device_libraries(Class cls) {
     swipterm_objc_route(cls, @selector(newLibraryWithFile:error:), (IMP)load_path);
     ROUTE(newDefaultLibraryWithBundle:error:, bundle);
     ROUTE(newDefaultLibrary, default);
-    ROUTE(newDynamicLibraryWithURL:error:, dynamic);
+    from_dynamic = (void *)swipterm_objc_route(cls, @selector(newDynamicLibraryWithURL:error:), (IMP)load_url);
 }

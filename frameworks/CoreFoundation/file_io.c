@@ -1,6 +1,5 @@
 #include "corefoundation.h"
 
-#include <errno.h>
 #include <objc/runtime.h>
 
 EXPORT void *CFBurstTrieCreateFromFile(CFStringRef path) {
@@ -18,17 +17,11 @@ EXPORT Boolean CFBurstTrieSerialize(void *trie, CFStringRef path, CFOptionFlags 
     if (host == nullptr) {
         return false;
     }
+    void *creation = creation_begin(host);
     Boolean result = HOST(CFBurstTrieSerialize)(trie, host, options);
+    swipterm_creation_end(creation);
     CFRelease(host);
     return result;
-}
-
-static void *creation_begin(CFTypeRef file) {
-    char path[PATH_MAX];
-    bool known = file != nullptr && (CFGetTypeID(file) == CFURLGetTypeID()
-                                         ? CFURLGetFileSystemRepresentation(file, true, (UInt8 *)path, sizeof(path))
-                                         : CFStringGetFileSystemRepresentation(file, path, sizeof(path)));
-    return known ? swipterm_creation_begin(path) : nullptr;
 }
 
 EXPORT Boolean _CFPreferencesWriteDomainDictionaryToPath(CFDictionaryRef values, CFStringRef directory,
@@ -46,40 +39,8 @@ EXPORT Boolean _CFPreferencesWriteDomainDictionaryToPath(CFDictionaryRef values,
     return result;
 }
 
-// These operations follow the last link. An absolute link is rooted in the
-// guest namespace, so the host cannot dereference it on our behalf.
-static CFURLRef file_target(CFURLRef url) {
-    CFStringRef scheme = CFURLCopyScheme(url);
-    bool file = scheme != nullptr && CFStringCompare(scheme, CFSTR("file"), kCFCompareCaseInsensitive) == 0;
-    if (scheme != nullptr) {
-        CFRelease(scheme);
-    }
-    if (!file) {
-        return CFRetain(url);
-    }
-    char path[PATH_MAX];
-    if (!CFURLGetFileSystemRepresentation(url, true, (UInt8 *)path, sizeof(path))) {
-        errno = ENAMETOOLONG;
-        return nullptr;
-    }
-    return host_url(path, CFURLHasDirectoryPath(url));
-}
-
-EXPORT CFDataRef CFURLCreateBookmarkDataFromFile(CFAllocatorRef allocator, CFURLRef url, CFErrorRef *error) {
-    CFURLRef target = file_target(url);
-    if (target == nullptr) {
-        if (error != nullptr) {
-            *error = CFErrorCreate(allocator, kCFErrorDomainPOSIX, errno, nullptr);
-        }
-        return nullptr;
-    }
-    CFDataRef data = HOST(CFURLCreateBookmarkDataFromFile)(allocator, target, error);
-    CFRelease(target);
-    return data;
-}
-
 EXPORT CFReadStreamRef CFReadStreamCreateWithFile(CFAllocatorRef allocator, CFURLRef url) {
-    CFURLRef target = file_target(url);
+    CFURLRef target = file_target(url, true, nullptr);
     if (target == nullptr) {
         return nullptr;
     }
@@ -89,12 +50,12 @@ EXPORT CFReadStreamRef CFReadStreamCreateWithFile(CFAllocatorRef allocator, CFUR
 }
 
 EXPORT CFWriteStreamRef CFWriteStreamCreateWithFile(CFAllocatorRef allocator, CFURLRef url) {
-    CFURLRef target = file_target(url);
+    CFURLRef target = file_target(url, true, nullptr);
     if (target == nullptr) {
         return nullptr;
     }
     CFWriteStreamRef stream = HOST(CFWriteStreamCreateWithFile)(allocator, target);
-    CFStringRef path = CFURLCopyFileSystemPath(target, kCFURLPOSIXPathStyle);
+    CFStringRef path = HOST(CFURLCopyFileSystemPath)(target, kCFURLPOSIXPathStyle);
     if (stream != nullptr && path != nullptr) {
         objc_setAssociatedObject((id)stream, sel_registerName(SWIPTERM_STREAM_PATH), (id)path, OBJC_ASSOCIATION_COPY);
     }
@@ -113,12 +74,28 @@ EXPORT Boolean CFWriteStreamOpen(CFWriteStreamRef stream) {
     return opened;
 }
 
+EXPORT CFErrorRef CFReadStreamCopyError(CFReadStreamRef stream) {
+    return (CFErrorRef)guest_result(HOST(CFReadStreamCopyError)(stream));
+}
+
+EXPORT CFErrorRef CFWriteStreamCopyError(CFWriteStreamRef stream) {
+    return (CFErrorRef)guest_result(HOST(CFWriteStreamCopyError)(stream));
+}
+
+EXPORT CFTypeRef CFReadStreamCopyProperty(CFReadStreamRef stream, CFStreamPropertyKey key) {
+    return guest_result(HOST(CFReadStreamCopyProperty)(stream, key));
+}
+
+EXPORT CFTypeRef CFWriteStreamCopyProperty(CFWriteStreamRef stream, CFStreamPropertyKey key) {
+    return guest_result(HOST(CFWriteStreamCopyProperty)(stream, key));
+}
+
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 
 EXPORT CFTypeRef CFURLCreatePropertyFromResource(CFAllocatorRef allocator, CFURLRef url, CFStringRef property,
                                                  SInt32 *error) {
-    CFURLRef target = file_target(url);
+    CFURLRef target = file_target(url, true, nullptr);
     if (target == nullptr) {
         if (error != nullptr) {
             *error = kCFURLResourceNotFoundError;
@@ -127,26 +104,31 @@ EXPORT CFTypeRef CFURLCreatePropertyFromResource(CFAllocatorRef allocator, CFURL
     }
     CFTypeRef value = HOST(CFURLCreatePropertyFromResource)(allocator, target, property, error);
     CFRelease(target);
-    return value;
+    return guest_result(value);
 }
 
 EXPORT Boolean CFURLCreateDataAndPropertiesFromResource(CFAllocatorRef allocator, CFURLRef url, CFDataRef *data,
                                                         CFDictionaryRef *properties, CFArrayRef keys, SInt32 *error) {
-    CFURLRef target = file_target(url);
+    CFURLRef target = file_target(url, true, nullptr);
     if (target == nullptr) {
         if (error != nullptr) {
             *error = kCFURLResourceNotFoundError;
         }
         return false;
     }
-    Boolean ok = HOST(CFURLCreateDataAndPropertiesFromResource)(allocator, target, data, properties, keys, error);
+    CFDictionaryRef values = nullptr;
+    Boolean ok = HOST(CFURLCreateDataAndPropertiesFromResource)(allocator, target, data, properties ? &values : nullptr,
+                                                                keys, error);
+    if (properties != nullptr) {
+        *properties = guest_result(values);
+    }
     CFRelease(target);
     return ok;
 }
 
 EXPORT Boolean CFURLWriteDataAndPropertiesToResource(CFURLRef url, CFDataRef data, CFDictionaryRef properties,
                                                      SInt32 *error) {
-    CFURLRef target = file_target(url);
+    CFURLRef target = file_target(url, true, nullptr);
     if (target == nullptr) {
         if (error != nullptr) {
             *error = kCFURLResourceNotFoundError;
@@ -156,6 +138,19 @@ EXPORT Boolean CFURLWriteDataAndPropertiesToResource(CFURLRef url, CFDataRef dat
     void *creation = creation_begin(target);
     Boolean ok = HOST(CFURLWriteDataAndPropertiesToResource)(target, data, properties, error);
     swipterm_creation_end(creation);
+    CFRelease(target);
+    return ok;
+}
+
+EXPORT Boolean CFURLDestroyResource(CFURLRef url, SInt32 *error) {
+    CFURLRef target = file_target(url, false, nullptr);
+    if (target == nullptr) {
+        if (error != nullptr) {
+            *error = kCFURLResourceNotFoundError;
+        }
+        return false;
+    }
+    Boolean ok = HOST(CFURLDestroyResource)(target, error);
     CFRelease(target);
     return ok;
 }
