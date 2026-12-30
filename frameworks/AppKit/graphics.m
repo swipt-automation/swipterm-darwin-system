@@ -1,6 +1,13 @@
-#import "color.h"
+#import "drawing.h"
+#import <objc/runtime.h>
 
 // MARK: - Context
+
+@interface NSGraphicsContext ()
+@property(nonatomic) NSUInteger compositingOperation;
+@property(nonatomic) CGPoint patternPhase;
+@property(nonatomic) NSInteger colorRenderingIntent;
+@end
 
 @implementation NSGraphicsContext {
     BOOL _shouldAntialias;
@@ -17,6 +24,7 @@ static NSString *const stack_key = @"NSGraphicsContextStack";
     result->_CGContext = CGContextRetain(context);
     result->_flipped = flipped;
     result->_shouldAntialias = YES;
+    result->_compositingOperation = 2;
     return result;
 }
 
@@ -26,6 +34,19 @@ static NSString *const stack_key = @"NSGraphicsContextStack";
 
 - (void)dealloc {
     CGContextRelease(_CGContext);
+}
+
++ (instancetype)graphicsContextWithBitmapImageRep:(NSBitmapImageRep *)bitmap {
+    CGContextRef context = [bitmap createContext];
+    NSGraphicsContext *result = [self graphicsContextWithCGContext:context flipped:NO];
+    CGContextRelease(context);
+    return result;
+}
+
++ (instancetype)graphicsContextWithAttributes:(NSDictionary *)attributes {
+    id destination = attributes[@"NSGraphicsContextDestinationAttributeName"];
+    return [destination isKindOfClass:NSBitmapImageRep.class] ? [self graphicsContextWithBitmapImageRep:destination]
+                                                              : nil;
 }
 
 + (NSGraphicsContext *)currentContext {
@@ -91,12 +112,95 @@ static NSString *const stack_key = @"NSGraphicsContextStack";
     CGContextSetShouldAntialias(_CGContext, value);
 }
 
+// NSImageInterpolation and CGInterpolationQuality have the same values.
 - (NSUInteger)imageInterpolation {
-    return CGContextGetInterpolationQuality(_CGContext);
+    return (NSUInteger)CGContextGetInterpolationQuality(_CGContext);
 }
 
 - (void)setImageInterpolation:(NSUInteger)value {
     CGContextSetInterpolationQuality(_CGContext, (CGInterpolationQuality)value);
+}
+
+- (void)setCompositingOperation:(NSUInteger)operation {
+    _compositingOperation = operation;
+    CGContextSetBlendMode(_CGContext, blend_mode(operation));
+}
+
+- (void)setPatternPhase:(CGPoint)phase {
+    _patternPhase = phase;
+    CGContextSetPatternPhase(_CGContext, CGSizeMake(phase.x, phase.y));
+}
+
+- (void)setColorRenderingIntent:(NSInteger)intent {
+    _colorRenderingIntent = intent;
+    CGContextSetRenderingIntent(_CGContext, (CGColorRenderingIntent)intent);
+}
+
+@end
+
+CGFloat context_scale(CGContextRef context) {
+    if (!context) {
+        return 1;
+    }
+    CGAffineTransform transform = CGContextGetCTM(context);
+    return hypot(transform.a, transform.b);
+}
+
+CGContextRef create_bitmap_context(CGSize pixels, CGSize size) {
+    size_t width = (size_t)MAX(ceil(pixels.width), 1), height = (size_t)MAX(ceil(pixels.height), 1);
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef context =
+        CGBitmapContextCreate(NULL, width, height, 8, 0, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(space);
+    if (context && size.width > 0 && size.height > 0) {
+        CGContextScaleCTM(context, width / size.width, height / size.height);
+    }
+    return context;
+}
+
+void draw_into(CGContextRef context, BOOL flipped, void (^drawing)(void)) {
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:context flipped:flipped];
+    @try {
+        drawing();
+    } @finally {
+        [NSGraphicsContext restoreGraphicsState];
+    }
+}
+
+// MARK: - Transforms
+
+@interface NSObject (SwiptermBezierPath)
+- (void)transformUsingAffineTransform:(NSAffineTransform *)transform;
+@end
+
+@interface NSAffineTransform (NSAppKitAdditions)
+@end
+
+@implementation NSAffineTransform (NSAppKitAdditions)
+
+- (void)concat {
+    CGContextRef context = NSGraphicsContext.currentContext.CGContext;
+    if (!context) {
+        return;
+    }
+    NSAffineTransformStruct t = self.transformStruct;
+    CGContextConcatCTM(context, (CGAffineTransform){t.m11, t.m12, t.m21, t.m22, t.tX, t.tY});
+}
+
+- (void)set {
+    CGContextRef context = NSGraphicsContext.currentContext.CGContext;
+    if (!context) {
+        return;
+    }
+    CGContextConcatCTM(context, CGAffineTransformInvert(CGContextGetCTM(context)));
+    [self concat];
+}
+
+- (id)transformBezierPath:(id)path {
+    id result = [path copy];
+    [result transformUsingAffineTransform:self];
+    return result;
 }
 
 @end
@@ -105,7 +209,7 @@ static NSString *const stack_key = @"NSGraphicsContextStack";
 
 // The order of NSCompositingOperation, whose operations after NSCompositingOperationPlusLighter are those of
 // CGBlendMode from kCGBlendModeMultiply on.
-static CGBlendMode blend_mode(NSUInteger operation) {
+CGBlendMode blend_mode(NSUInteger operation) {
     static const CGBlendMode modes[] = {
         kCGBlendModeClear,           kCGBlendModeCopy,          kCGBlendModeNormal,
         kCGBlendModeSourceIn,        kCGBlendModeSourceOut,     kCGBlendModeSourceAtop,
@@ -119,6 +223,9 @@ static CGBlendMode blend_mode(NSUInteger operation) {
 
 SWIPTERM_EXPORT void NSRectFillListUsingOperation(const CGRect *rects, NSInteger count, NSUInteger operation) {
     CGContextRef context = NSGraphicsContext.currentContext.CGContext;
+    if (!context || count <= 0) {
+        return;
+    }
     CGContextSaveGState(context);
     CGContextSetBlendMode(context, blend_mode(operation));
     CGContextFillRects(context, rects, (size_t)count);
@@ -141,6 +248,9 @@ SWIPTERM_EXPORT void NSRectFillListWithColorsUsingOperation(const CGRect *rects,
                                                             NSColor *const __unsafe_unretained *colors, NSInteger count,
                                                             NSUInteger operation) {
     CGContextRef context = NSGraphicsContext.currentContext.CGContext;
+    if (!context || count <= 0) {
+        return;
+    }
     CGContextSaveGState(context);
     CGContextSetBlendMode(context, blend_mode(operation));
     for (NSInteger index = 0; index < count; ++index) {
@@ -156,7 +266,14 @@ SWIPTERM_EXPORT void NSRectFillListWithColors(const CGRect *rects, NSColor *cons
 }
 
 SWIPTERM_EXPORT void NSFrameRectWithWidthUsingOperation(CGRect rect, CGFloat width, NSUInteger operation) {
+    if (width <= 0 || CGRectIsEmpty(rect)) {
+        return;
+    }
     CGRect inner = CGRectInset(rect, width, width);
+    if (CGRectIsEmpty(inner)) {
+        NSRectFillUsingOperation(rect, operation);
+        return;
+    }
     CGFloat height = CGRectGetHeight(inner);
     CGRect edges[] = {
         {rect.origin, {CGRectGetWidth(rect), width}},
@@ -176,7 +293,11 @@ SWIPTERM_EXPORT void NSFrameRect(CGRect rect) {
 }
 
 SWIPTERM_EXPORT void NSRectClipList(const CGRect *rects, NSInteger count) {
-    CGContextClipToRects(NSGraphicsContext.currentContext.CGContext, rects, (size_t)count);
+    CGContextRef context = NSGraphicsContext.currentContext.CGContext;
+    if (!context || count <= 0) {
+        return;
+    }
+    CGContextClipToRects(context, rects, (size_t)count);
 }
 
 SWIPTERM_EXPORT void NSRectClip(CGRect rect) {
