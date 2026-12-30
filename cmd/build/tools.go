@@ -14,8 +14,8 @@ var toolGroups = []struct {
 	{"git", "git", "BREW_FIRST", "git git-receive-pack git-shell git-upload-archive git-upload-pack"},
 	{"python", "python", "BREW_FIRST", "python3 pip3"},
 	{"swift", "swift", "XCODE_FIRST", "swift swiftc"},
-	{"ruby", "ruby@3.4", "BREW_ONLY", "ruby gem irb bundle bundler rake"},
-	{"perl", "perl", "BREW_ONLY", "perl perl5.34=perl cpan"},
+	{"ruby", "ruby@3.4", "BREW_ONLY", "ruby gem irb erb ri rdoc bundle bundler rake"},
+	{"perl", "perl", "BREW_ONLY", "perl perl5.34=perl corelist cpan enc2xs encguess h2ph h2xs instmodsh json_pp perlbug perldoc perlivp piconv pl2pm pod2html pod2man pod2text pod2usage podchecker prove ptar ptardiff ptargrep shasum splain streamzip xsubpp zipdetails"},
 	{"file", "file-formula", "BREW_ONLY", "file"},
 	{"ssh", "openssh", "BREW_ONLY", "ssh scp sftp ssh-add ssh-agent ssh-copy-id ssh-keygen ssh-keyscan"},
 }

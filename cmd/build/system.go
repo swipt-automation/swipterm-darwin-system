@@ -102,7 +102,7 @@ var alertSounds = map[string]string{
 var templateDirectories = []string{
 	"Library/Application Support", "Library/Caches", "Library/Keychains", "Library/LaunchAgents",
 	"Library/LaunchDaemons", "Library/Preferences", "Users/Shared", "private/etc/paths.d", "private/etc/sudoers.d",
-	"private/tmp", "private/var/db", "private/var/db/lockdown", "private/var/empty", "private/var/folders",
+	"private/tmp", "private/var/at/tabs", "private/var/at/tmp", "private/var/db", "private/var/db/lockdown", "private/var/empty", "private/var/folders",
 	"private/var/log", "private/var/root", "private/var/run", "private/var/tmp",
 }
 
@@ -115,6 +115,9 @@ type attributes struct {
 // Owners and permissions that differ from root:wheel and the installed permissions.
 var attributeOverrides = map[string]attributes{
 	"usr/bin/su":                                 {0, 0, 0o4755},
+	"usr/bin/at":                                 {0, 0, 0o4555},
+	"usr/bin/crontab":                            {0, 0, 0o4755},
+	"usr/bin/top":                                {0, 0, 0o4555},
 	"usr/bin/chfn":                               {0, 0, 0o4755},
 	"usr/bin/passwd":                             {0, 0, 0o4755},
 	"usr/bin/sudo":                               {0, 0, 0o4755},
@@ -123,6 +126,11 @@ var attributeOverrides = map[string]attributes{
 	templateRoot + "/Users/Shared":               {0, 0, 0o1777},
 	templateRoot + "/private/etc/sudoers":        {0, 0, 0o440},
 	templateRoot + "/private/tmp":                {0, 0, 0o1777},
+	templateRoot + "/private/var/at":             {1, 0, 0o755},
+	templateRoot + "/private/var/at/jobs":        {1, 0, 0o755},
+	templateRoot + "/private/var/at/spool":       {1, 0, 0o755},
+	templateRoot + "/private/var/at/tabs":        {0, 0, 0o700},
+	templateRoot + "/private/var/at/tmp":         {0, 0, 0o700},
 	templateRoot + "/private/var/db/dslocal":     {0, 0, 0o700},
 	templateRoot + "/private/var/db/lockdown":    {213, 213, 0o701},
 	templateRoot + "/private/var/empty":          {0, 3, 0o755},

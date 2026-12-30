@@ -1,0 +1,11 @@
+--- a/notifyutil/notifyutil.c
++++ b/notifyutil/notifyutil.c
+@@ -33,7 +33,7 @@
+ #include <notify_private.h>
+ #include <signal.h>
+ #include <dispatch/dispatch.h>
+-#include <os/variant_private.h>
++extern _Bool os_variant_has_internal_diagnostics(const char *);
+ 
+ #define forever for(;;)
+ #define IndexNull ((uint32_t)-1)

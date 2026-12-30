@@ -96,7 +96,9 @@ var commands = []pkg{
 		name:   "adv_cmds",
 		source: appleSource("adv_cmds-237"),
 		build: steps(
-			xcode("adv_cmds", []string{"gencat", "last", "locale", "localedef", "pkill", "ps", "stty", "tabs", "tty", "whois"}),
+			xcode("adv_cmds", []string{
+				"cap_mkdb", "finger", "gencat", "last", "locale", "localedef", "lsvfs", "pkill", "ps", "stty", "tabs", "tty", "whois",
+			}),
 			install(".sym/Release/ps", "bin/ps", 0o755|fs.ModeSetuid),
 			hardlinks("usr/bin/pkill", "usr/bin/pgrep"),
 		),
@@ -106,9 +108,23 @@ var commands = []pkg{
 		name:   "system_cmds",
 		source: appleSource("system_cmds-1042.120.1"),
 		build: xcode("system_cmds", []string{
-			"arch", "machine", "getconf", "hostinfo", "mkfile", "nologin", "pagesize", "sync", "sysctl", "vm_stat", "wait4path",
+			"arch", "machine", "getconf", "hostinfo", "iostat", "mkfile", "nologin", "pagesize", "sync", "sysctl", "vm_stat", "wait4path",
 		}),
-		ship: []string{"bin/sync", "bin/wait4path", "sbin/nologin", "usr/bin/*", "usr/sbin/mkfile", "usr/sbin/sysctl"},
+		ship: []string{"bin/sync", "bin/wait4path", "sbin/nologin", "usr/bin/*", "usr/sbin/iostat", "usr/sbin/mkfile", "usr/sbin/sysctl"},
+	},
+	{
+		name:   "top",
+		source: appleSource("top-144"),
+		grafts: []graft{
+			{xnuSource, "bsd/sys/kern_memorystatus.h", "sys/kern_memorystatus.h"},
+			{xnuSource, "bsd/sys/reason.h", "sys/reason.h"},
+		},
+		build: steps(
+			// The project does not know that top links libtop.
+			xcode("top", []string{"libtop"}, "HEADER_SEARCH_PATHS=$(inherited) $(SRCROOT)", "OTHER_CFLAGS=$(inherited) -DPRIVATE"),
+			xcode("top", []string{"top"}),
+		),
+		ship: []string{"usr/bin/top"},
 	},
 	{
 		name:   "account_tools",
@@ -131,8 +147,33 @@ var commands = []pkg{
 	{
 		name:   "misc_cmds",
 		source: appleSource("misc_cmds-45"),
-		build:  xcode("misc_cmds", []string{"cal", "leave", "ncal", "tsort", "units"}),
+		build:  xcode("misc_cmds", []string{"cal", "calendar", "leave", "ncal", "tsort", "units"}),
 		ship:   []string{"usr/bin/*", "usr/share/misc/units.lib"},
+	},
+	{
+		name:   "cron",
+		source: appleSource("cron-52"),
+		build: steps(
+			xcode("cron", []string{"cron", "crontab"}, "ENABLE_USER_SCRIPT_SANDBOXING=NO"),
+			install("com.vix.cron.plist", "System/Library/LaunchDaemons/com.vix.cron.plist", 0o644),
+		),
+		ship: []string{"usr/bin/crontab", "usr/sbin/cron", "System/Library/LaunchDaemons/com.vix.cron.plist", "private/var/at/"},
+	},
+	{
+		name:   "at",
+		source: appleSource("system_cmds-1042.120.1"),
+		build: steps(
+			xcode("system_cmds", []string{"at", "atrun"}),
+			hardlinks("usr/bin/at", "usr/bin/atq", "usr/bin/atrm", "usr/bin/batch"),
+			install("atrun/com.apple.atrun.plist", "System/Library/LaunchDaemons/com.apple.atrun.plist", 0o644),
+			func(b *builder, directory string, root string) error {
+				return b.command(root, nil, "mkdir", "-p", "private/var/at/jobs")
+			},
+		),
+		ship: []string{
+			"usr/bin/at", "usr/bin/atq", "usr/bin/atrm", "usr/bin/batch", "usr/libexec/atrun", "usr/lib/cron",
+			"System/Library/LaunchDaemons/com.apple.atrun.plist", "private/var/at/",
+		},
 	},
 	{
 		name:   "patch_cmds",
@@ -141,10 +182,16 @@ var commands = []pkg{
 		ship:   []string{"usr/bin/*"},
 	},
 	{
-		name:   "logger",
+		name:   "remote_cmds",
 		source: appleSource("remote_cmds-308"),
-		build:  xcode("remote_cmds", []string{"logger"}),
-		ship:   []string{"usr/bin/logger"},
+		build:  xcode("remote_cmds", []string{"logger", "wall"}),
+		ship:   []string{"usr/bin/logger", "usr/bin/wall"},
+	},
+	{
+		name:   "notifyutil",
+		source: appleSource("Libnotify-348.120.4"),
+		build:  compile("usr/bin/notifyutil", "-I.", "notifyutil/notifyutil.c"),
+		ship:   []string{"usr/bin/notifyutil"},
 	},
 	{
 		name:   "awk",
@@ -330,11 +377,17 @@ var commands = []pkg{
 			linkNetworkHeaders,
 			// The guest uid can be zero even though iOS only permits datagram ICMP.
 			// Use the unprivileged ping paths and omit traceroute, which requires raw sockets.
-			xcode("network_cmds", []string{"arp", "ifconfig", "netstat", "ping", "ping6", "route"},
+			xcode("network_cmds", []string{"arp", "ifconfig", "ndp", "netstat", "ping", "ping6", "route"},
 				"HEADER_SEARCH_PATHS=$(inherited) $(SRCROOT)/include", "OTHER_CFLAGS=$(inherited) -DPRIVATE",
 				"OTHER_LDFLAGS=$(inherited) -Wl,-dead_strip_dylibs"),
 		),
 		ship: []string{"sbin/*", "usr/sbin/*"},
+	},
+	{
+		name:   "dns-sd",
+		source: appleSource("mDNSResponder-2881.120.11"),
+		build:  compile("usr/bin/dns-sd", "-ImDNSShared", "-IClients", "Clients/dns-sd.c", "Clients/ClientCommon.c"),
+		ship:   []string{"usr/bin/dns-sd"},
 	},
 	{
 		name:   "ioreg",
