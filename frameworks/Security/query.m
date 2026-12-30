@@ -155,15 +155,20 @@ static NSDictionary *keyAttributes(NSDictionary *record, SecKeyRef key) {
             }
         }
     }
+    if (record[@"attrs"][@"flags"]) {
+        attributes[Obj(kSecAttrIsExtractable)] = @(keyExtractable(record));
+    }
     [attributes addEntriesFromDictionary:publicAttributes(record)];
     return attributes;
 }
 
 static bool matchesUsage(NSDictionary *attributes, CSSM_KEYUSE usage) {
+    if (usage & CSSM_KEYUSE_ANY) {
+        return true;
+    }
     NSDictionary *operations = keyOperations();
     for (id operation in operations) {
-        if (usage & (CSSM_KEYUSE_ANY | [operations[operation] unsignedIntValue]) &&
-            ![attributes[operation] boolValue]) {
+        if ((usage & [operations[operation] unsignedIntValue]) && ![attributes[operation] boolValue]) {
             return false;
         }
     }
@@ -273,13 +278,10 @@ static OSStatus findIdentity(CFTypeRef refs, SecCertificateRef certificate, CSSM
     OSStatus failure = errSecItemNotFound;
     for (id ref in keys) {
         status = itemRead(ref, false, ^OSStatus(NSMutableDictionary *record) {
-            if (!itemAuthorized(record)) {
-                return errSecAuthFailed;
-            }
             if (!record[@"data"]) {
                 return errSecInteractionNotAllowed;
             }
-            id key = itemObject(record);
+            id key = itemObject(ref, record);
             if (!key) {
                 return errSecDecode;
             }
@@ -352,7 +354,7 @@ static OSStatus queryItems(NSDictionary *query, NSMutableArray *refs) {
         __block id object;
         __block bool matches = true;
         status = itemRead(ref, false, ^OSStatus(NSMutableDictionary *record) {
-            object = itemObject(record);
+            object = itemObject(ref, record);
             if (key) {
                 matches = isKey([record[@"class"] unsignedIntValue]) &&
                           (!usage || (object && matchesUsage(keyAttributes(record, Ref(SecKeyRef, object)), usage)));
@@ -390,14 +392,21 @@ static OSStatus queryResult(NSDictionary *query, NSDictionary *ref, id *result) 
     __block NSDictionary *attrs;
     __block NSData *data;
     OSStatus status = itemRead(ref, false, ^OSStatus(NSMutableDictionary *record) {
-        if (!itemAuthorized(record)) {
-            return errSecAuthFailed;
-        }
         SecItemClass type = [record[@"class"] unsignedIntValue];
+        if (withData && type != kSecCertificateItemClass && type != kSecPublicKeyItemClass) {
+            CSSM_ACL_AUTHORIZATION_TAG action =
+                isKey(type) ? CSSM_ACL_AUTHORIZATION_EXPORT_CLEAR : CSSM_ACL_AUTHORIZATION_DECRYPT;
+            if (!itemAuthorized(record, action)) {
+                return errSecAuthFailed;
+            }
+            if (isKey(type) && !keyExtractable(record)) {
+                return errSecDataNotAvailable;
+            }
+        }
         if (!record[@"data"] && (withData || (referenced && isKey(type)))) {
             return errSecInteractionNotAllowed;
         }
-        object = itemObject(record);
+        object = itemObject(ref, record);
         certificate = type == kSecCertificateItemClass;
         if (certificate && !object) {
             return errSecDecode;
@@ -501,13 +510,18 @@ SEC OSStatus SecItemAdd(CFDictionaryRef input, CFTypeRef *out) {
     if (query[Obj(kSecValueRef)]) {
         objects = [objects arrayByAddingObject:query[Obj(kSecValueRef)]];
     }
+    CSSM_KEYUSE usage = queryUsage(query);
+    uint32 keyFlags = 0;
+    if (query[Obj(kSecAttrIsExtractable)] && ![query[Obj(kSecAttrIsExtractable)] boolValue]) {
+        keyFlags = CSSM_KEYATTR_PERMANENT | CSSM_KEYATTR_SENSITIVE;
+    }
     // Apple gives the added references in an array, however many there are.
     NSMutableArray *values = [NSMutableArray array];
     OSStatus status = 0;
     for (id object in objects) {
         NSDictionary *ref;
         id value;
-        OSStatus added = addSecurityObject(path, object, acl, &ref);
+        OSStatus added = addSecurityObject(path, object, acl, usage, keyFlags, &ref);
         if (!added && CFGetTypeID(Ref(CFTypeRef, object)) == SecKeyGetTypeID()) {
             NSDictionary *names = attributes(query, kSecPrivateKeyItemClass);
             itemRead(ref, true, ^OSStatus(NSMutableDictionary *record) {
@@ -539,9 +553,18 @@ SEC OSStatus SecItemAdd(CFDictionaryRef input, CFTypeRef *out) {
         if (!cert || [query[Obj(kSecClass)] isEqual:Obj(kSecClassIdentity)]) {
             return errSecParam;
         }
-        status = addSecurityObject(path, cert, acl, &ref);
+        status = addSecurityObject(path, cert, acl, 0, 0, &ref);
     } else {
-        status = itemAdd(path, type, attributes(query, type), data ?: NSData.data, acl, &ref);
+        NSMutableDictionary *attrs = [attributes(query, type) mutableCopy];
+        if (type == kSecSymmetricKeyItemClass) {
+            if (usage) {
+                attrs[@"usage"] = [NSData dataWithBytes:&usage length:sizeof(usage)];
+            }
+            if (keyFlags) {
+                attrs[@"flags"] = [NSData dataWithBytes:&keyFlags length:sizeof(keyFlags)];
+            }
+        }
+        status = itemAdd(path, type, attrs, data ?: NSData.data, acl, &ref);
     }
     id value;
     if (!status && out && !(status = queryResult(query, ref, &value))) {
@@ -574,12 +597,27 @@ SEC OSStatus SecItemUpdate(CFDictionaryRef input, CFDictionaryRef updates) {
     }
     return changeItems(input, ^OSStatus([[maybe_unused]] NSDictionary *query, NSDictionary *ref) {
         return itemRead(ref, true, ^OSStatus(NSMutableDictionary *record) {
+            if (changes[Obj(kSecAttrAccess)]) {
+                if ([record[@"class"] unsignedIntValue] == kSecCertificateItemClass) {
+                    return errSecNoAccessForItem;
+                }
+                if (!itemAuthorized(record, CSSM_ACL_AUTHORIZATION_CHANGE_ACL)) {
+                    return errSecAuthFailed;
+                }
+            }
+            if (changes[Obj(kSecValueData)]) {
+                SecItemClass kind = [record[@"class"] unsignedIntValue];
+                if (kind != kSecCertificateItemClass && kind != kSecPublicKeyItemClass &&
+                    !itemAuthorized(record, CSSM_ACL_AUTHORIZATION_ENCRYPT)) {
+                    return errSecAuthFailed;
+                }
+            }
             [record[@"attrs"] addEntriesFromDictionary:attributes(changes, [record[@"class"] unsignedIntValue])];
             if (changes[Obj(kSecValueData)]) {
                 record[@"data"] = changes[Obj(kSecValueData)];
             }
             if (changes[Obj(kSecAttrAccess)]) {
-                record[@"access"] = changes[Obj(kSecAttrAccess)];
+                record[@"access"] = updatedAccess(record[@"access"], changes[Obj(kSecAttrAccess)], false);
             }
             return 0;
         });
@@ -592,7 +630,7 @@ SEC OSStatus SecItemDelete(CFDictionaryRef input) {
         if ([query[Obj(kSecClass)] isEqual:Obj(kSecClassIdentity)]) {
             __block NSData *hash;
             itemRead(ref, false, ^OSStatus(NSMutableDictionary *record) {
-                hash = publicKeyHash(itemObject(record));
+                hash = publicKeyHash(itemObject(ref, record));
                 return 0;
             });
             NSMutableArray *keys = [NSMutableArray array];
@@ -603,18 +641,6 @@ SEC OSStatus SecItemDelete(CFDictionaryRef input) {
         }
         return SecKeychainItemDelete(Ref(SecKeychainItemRef, ref)) ?: status;
     });
-}
-
-SEC OSStatus SecKeychainItemSetAccessWithPassword(SecKeychainItemRef item, SecAccessRef access, UInt32 length,
-                                                  const void *password) {
-    SecKeychainRef chain = NULL;
-    OSStatus status = SecKeychainItemCopyKeychain(item, &chain);
-    if (status) {
-        return status;
-    }
-    status = SecKeychainUnlock(chain, length, password, true);
-    CFRelease(chain);
-    return status ?: SecKeychainItemSetAccess(item, access);
 }
 
 SEC OSStatus SecKeychainItemSetExtendedAttribute(SecKeychainItemRef item, CFStringRef name, CFDataRef data) {

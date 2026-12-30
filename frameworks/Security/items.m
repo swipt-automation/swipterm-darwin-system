@@ -156,6 +156,10 @@ NSDictionary *itemReference(id value) {
     if (!cert && CFGetTypeID(Ref(CFTypeRef, value)) != SecKeyGetTypeID()) {
         return nil;
     }
+    NSDictionary *source = objectReference(value);
+    if (source) {
+        return source;
+    }
     NSData *data = cert ? certificateData(Ref(SecCertificateRef, value))
                         : CFBridgingRelease(SecKeyCopyExternalRepresentation(Ref(SecKeyRef, value), NULL));
     NSMutableArray *results = [NSMutableArray array];
@@ -205,9 +209,6 @@ OSStatus itemRead(id value, bool write, OSStatus (^body)(NSMutableDictionary *it
         if (!record) {
             return errSecItemNotFound;
         }
-        if (!itemAuthorized(record)) {
-            return errSecAuthFailed;
-        }
         OSStatus result = body(record);
         if (result) {
             return result;
@@ -231,8 +232,9 @@ SEC OSStatus SecKeychainItemCreateFromContent(SecItemClass type, SecKeychainAttr
         return errSecParam;
     }
     NSDictionary *ref;
-    OSStatus status = itemAdd(keychainPath(keychain), type, itemAttributes(list),
-                              [NSData dataWithBytes:data length:length], Obj(access), &ref);
+    OSStatus status =
+        itemAdd(keychainPath(keychain), type, itemAttributes(list), [NSData dataWithBytes:data length:length],
+                type == kSecCertificateItemClass ? nil : Obj(access), &ref);
     if (!status && out) {
         *out = CopyRef(SecKeychainItemRef, ref);
     }
@@ -248,9 +250,6 @@ SEC OSStatus SecKeychainItemDelete(SecKeychainItemRef value) {
         NSDictionary *record = db[@"items"][ref[@"identifier"]];
         if (!record) {
             return errSecItemNotFound;
-        }
-        if (!itemAuthorized(record)) {
-            return errSecAuthFailed;
         }
         [db[@"items"] removeObjectForKey:ref[@"identifier"]];
         return 0;
@@ -276,6 +275,11 @@ SEC OSStatus SecKeychainItemModifyAttributesAndData(SecKeychainItemRef item, con
         return errSecParam;
     }
     return itemRead(Obj(item), true, ^OSStatus(NSMutableDictionary *record) {
+        SecItemClass kind = [record[@"class"] unsignedIntValue];
+        if (data && kind != kSecCertificateItemClass && kind != kSecPublicKeyItemClass &&
+            !itemAuthorized(record, CSSM_ACL_AUTHORIZATION_ENCRYPT)) {
+            return errSecAuthFailed;
+        }
         [record[@"attrs"] addEntriesFromDictionary:itemAttributes(list)];
         if (data) {
             record[@"data"] = [NSData dataWithBytes:data length:length];
@@ -300,19 +304,27 @@ static void *copyBytes(NSData *value) {
 SEC OSStatus SecKeychainItemCopyContent(SecKeychainItemRef item, SecItemClass *type, SecKeychainAttributeList *list,
                                         UInt32 *length, void **data) {
     return itemRead(Obj(item), false, ^OSStatus(NSMutableDictionary *record) {
-        if (data && !itemAuthorized(record)) {
-            return errSecAuthFailed;
+        SecItemClass kind = [record[@"class"] unsignedIntValue];
+        if (data && kind != kSecCertificateItemClass && kind != kSecPublicKeyItemClass) {
+            CSSM_ACL_AUTHORIZATION_TAG action = kind == kSecPrivateKeyItemClass || kind == kSecSymmetricKeyItemClass
+                                                    ? CSSM_ACL_AUTHORIZATION_EXPORT_CLEAR
+                                                    : CSSM_ACL_AUTHORIZATION_DECRYPT;
+            if (!itemAuthorized(record, action)) {
+                return errSecAuthFailed;
+            }
+            if ((kind == kSecPrivateKeyItemClass || kind == kSecSymmetricKeyItemClass) && !keyExtractable(record)) {
+                return errSecDataNotAvailable;
+            }
         }
         if (data && !record[@"data"]) {
             return errSecInteractionNotAllowed;
         }
         if (type) {
-            *type = [record[@"class"] unsignedIntValue];
+            *type = kind;
         }
         if (list) {
             for (UInt32 i = 0; i < list->count; i++) {
                 SecKeychainAttribute *attr = &list->attr[i];
-                SecItemClass kind = [record[@"class"] unsignedIntValue];
                 bool key = kind == kSecPrivateKeyItemClass || kind == kSecPublicKeyItemClass;
                 NSString *name = key && attr->tag == kSecKeyLabel ? @"klbl" : tagName(attr->tag);
                 NSData *value = record[@"attrs"][name];
@@ -438,7 +450,7 @@ SEC OSStatus SecKeychainSearchCopyNext(SecKeychainSearchRef search, SecKeychainI
     __block id value = ref;
     OSStatus status = itemRead(ref, false, ^OSStatus(NSMutableDictionary *record) {
         if ([record[@"class"] unsignedIntValue] == kSecCertificateItemClass) {
-            value = itemObject(record);
+            value = itemObject(ref, record);
         }
         return value ? 0 : errSecDecode;
     });
