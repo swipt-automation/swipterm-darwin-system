@@ -168,6 +168,13 @@ var frameworks = common.Map([]wrapper{
 		archives:    true,
 		cflags:      []string{"-Wno-deprecated-declarations"},
 	},
+	{
+		installName: privateFrameworks + "RemoteServiceDiscovery.framework/Versions/A/RemoteServiceDiscovery",
+		standalone:  true,
+		classes:     []string{"OS_remote_device", "OS_remote_service", "OS_remote_device_browser"},
+		links:       []string{"Foundation", "CoreFoundation"},
+	},
+	{installName: privateFrameworks + "RemoteXPC.framework/Versions/A/RemoteXPC"},
 	{installName: privateFrameworks + "StorageKit.framework/Versions/A/StorageKit", standalone: true, links: []string{"Foundation"}},
 	{installName: privateFrameworks + "TCC.framework/Versions/A/TCC", links: []string{"CoreFoundation"}},
 	{installName: privateFrameworks + "login.framework/Versions/A/login", standalone: true},

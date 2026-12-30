@@ -58,6 +58,7 @@ int swipterm_unmount(const char *path, int flags, pid_t *busy);
 // A connection to the USB devices of the container, which only read, write and close accept, or -1. Older runners do
 // not have it.
 int swipterm_usb_connect(void) __attribute__((weak_import));
+int swipterm_device_connect(void) __attribute__((weak_import));
 
 int swipterm_crash_reporting(bool enabled);
 void swipterm_distributed_listen(void (*handler)(const void *bytes, size_t length));
