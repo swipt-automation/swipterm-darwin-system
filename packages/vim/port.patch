@@ -1,0 +1,38 @@
+--- a/src/os_mac_conv.c
++++ b/src/os_mac_conv.c
+@@ -27,2 +27,2 @@
+-#include <SoftLinking/WeakLinking.h>
+-WEAK_LINK_FORCE_IMPORT(CreateTextEncoding);
++extern __typeof(CreateTextEncoding) CreateTextEncoding __attribute__((weak_import));
++extern __typeof(LocaleRefGetPartString) LocaleRefGetPartString __attribute__((weak_import));
+@@ -589 +589 @@
+-    if (LocaleRefGetPartString(NULL,
++    if (LocaleRefGetPartString && LocaleRefGetPartString(NULL,
+--- a/xcodescripts/install-runtime.sh
++++ b/xcodescripts/install-runtime.sh
+@@ -5,2 +5 @@
+-install -g "$INSTALL_GROUP" \
+-	-o "$INSTALL_OWNER" \
++install \
+--- a/src/os_macosx.m
++++ b/src/os_macosx.m
+@@ -71,0 +72 @@
++    if (!pb) goto releasepool;
+@@ -79 +80,2 @@
+-    NSString *bestType = [pb availableTypeFromArray:supportedTypes];
++    NSString *bestType = [pb respondsToSelector:@selector(availableTypeFromArray:)]
++        ? [pb availableTypeFromArray:supportedTypes] : NSPasteboardTypeString;
+@@ -184 +186,2 @@
+-    if (len > 0)
++    NSPasteboard *pb = [NSPasteboard generalPasteboard];
++    if (len > 0 && pb)
+@@ -190 +192,0 @@
+-	NSPasteboard *pb = [NSPasteboard generalPasteboard];
+@@ -198 +200,2 @@
+-	[pb declareTypes:supportedTypes owner:nil];
++	if ([pb respondsToSelector:@selector(declareTypes:owner:)])
++	    [pb declareTypes:supportedTypes owner:nil];
+@@ -202 +205,2 @@
+-	[pb setPropertyList:plist forType:VimPboardType];
++	if ([pb respondsToSelector:@selector(setPropertyList:forType:)])
++	    [pb setPropertyList:plist forType:VimPboardType];

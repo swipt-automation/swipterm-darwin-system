@@ -67,7 +67,7 @@ var commands = []pkg{
 		source: appleSource("shell_cmds-329"),
 		build: steps(
 			xcode("shell_cmds", []string{
-				"apply", "basename", "date", "dirname", "echo", "env", "expr", "false", "find", "getopt", "hexdump",
+				"apply", "basename", "chroot", "date", "dirname", "echo", "env", "expr", "false", "find", "getopt", "hexdump",
 				"hostname", "id", "jot", "kill", "killall", "locate", "locate.bigram", "locate.code", "lockf", "logname", "mktemp", "nice", "nohup",
 				"path_helper", "printenv", "printf", "pwd", "realpath", "renice", "script", "seq", "shlock", "sleep",
 				"stdbuf", "tee", "test", "time", "true", "uname", "users", "w", "what", "whereis",
@@ -75,7 +75,7 @@ var commands = []pkg{
 			}),
 			projectScript("xcodescripts/install-files.sh", "TARGET_NAME=All_OSX"),
 		),
-		ship: []string{"bin/*", "usr/bin/*", "usr/libexec/path_helper", "usr/libexec/locate.*", "private/etc/locate.rc"},
+		ship: []string{"bin/*", "usr/bin/*", "usr/sbin/chroot", "usr/libexec/path_helper", "usr/libexec/locate.*", "private/etc/locate.rc"},
 	},
 	{
 		name:   "text_cmds",
@@ -96,7 +96,9 @@ var commands = []pkg{
 		name:   "adv_cmds",
 		source: appleSource("adv_cmds-237"),
 		build: steps(
-			xcode("adv_cmds", []string{"gencat", "last", "locale", "localedef", "pkill", "ps", "stty", "tabs", "tty", "whois"}),
+			xcode("adv_cmds", []string{
+				"cap_mkdb", "finger", "gencat", "last", "locale", "localedef", "lsvfs", "pkill", "ps", "stty", "tabs", "tty", "whois",
+			}),
 			install(".sym/Release/ps", "bin/ps", 0o755|fs.ModeSetuid),
 			hardlinks("usr/bin/pkill", "usr/bin/pgrep"),
 		),
@@ -106,9 +108,10 @@ var commands = []pkg{
 		name:   "system_cmds",
 		source: appleSource("system_cmds-1042.120.1"),
 		build: xcode("system_cmds", []string{
-			"arch", "machine", "getconf", "hostinfo", "mkfile", "nologin", "pagesize", "sync", "sysctl", "vm_stat", "wait4path",
+			"arch", "machine", "getconf", "hostinfo", "iostat", "mkfile", "nologin", "pagesize", "sync", "sysctl", "vm_stat",
+			"wait4path", "zdump", "zic",
 		}),
-		ship: []string{"bin/sync", "bin/wait4path", "sbin/nologin", "usr/bin/*", "usr/sbin/mkfile", "usr/sbin/sysctl"},
+		ship: []string{"bin/sync", "bin/wait4path", "sbin/nologin", "usr/bin/*", "usr/sbin/*"},
 	},
 	{
 		name:   "account_tools",
@@ -131,7 +134,7 @@ var commands = []pkg{
 	{
 		name:   "misc_cmds",
 		source: appleSource("misc_cmds-45"),
-		build:  xcode("misc_cmds", []string{"cal", "leave", "ncal", "tsort", "units"}),
+		build:  xcode("misc_cmds", []string{"cal", "calendar", "leave", "ncal", "tsort", "units"}),
 		ship:   []string{"usr/bin/*", "usr/share/misc/units.lib"},
 	},
 	{
@@ -330,7 +333,7 @@ var commands = []pkg{
 			linkNetworkHeaders,
 			// The guest uid can be zero even though iOS only permits datagram ICMP.
 			// Use the unprivileged ping paths and omit traceroute, which requires raw sockets.
-			xcode("network_cmds", []string{"arp", "ifconfig", "netstat", "ping", "ping6", "route"},
+			xcode("network_cmds", []string{"arp", "ifconfig", "ndp", "netstat", "ping", "ping6", "route"},
 				"HEADER_SEARCH_PATHS=$(inherited) $(SRCROOT)/include", "OTHER_CFLAGS=$(inherited) -DPRIVATE",
 				"OTHER_LDFLAGS=$(inherited) -Wl,-dead_strip_dylibs"),
 		),

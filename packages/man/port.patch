@@ -1,0 +1,145 @@
+--- a/usr.bin/man/man.sh
++++ b/usr.bin/man/man.sh
+@@ -92,0 +93,5 @@
++	while IFS= read -r path; do
++		add_to_manpath "$path"
++	done <<EOF
++$(/usr/bin/xcode-select --show-manpaths 2>/dev/null)
++EOF
+@@ -122 +127 @@
+-		setup_cattool $catpage
++		setup_cattool "$catpage"
+@@ -137 +142 @@
+-		setup_cattool $manpage
++		setup_cattool "$manpage"
+@@ -144 +149 @@
+-		elif exists "$2" && is_newer $found $manpage; then
++		elif [ -n "$2" ] && exists "$2" && is_newer "$found" "$manpage"; then
+@@ -148 +153 @@
+-			setup_cattool $catpage
++			setup_cattool "$catpage"
+@@ -175 +180 @@
+-	unset IFS
++	IFS=
+@@ -277 +282 @@
+-	local IFS line tstr
++	local IFS line tstr count=0
+@@ -287 +292,3 @@
+-		line=$($cattool $manpage | head -1)
++		count=$(( count + 1 ))
++		[ "$count" -le 32 ] || return 1
++		line=$($cattool "$manpage" | head -1)
+@@ -292 +299 @@
+-			if ! check_man "$path/$tstr*" ""; then
++			if ! check_man "$2/$tstr*" ""; then
+@@ -324 +331 @@
+-				eval "$cattool $catpage | $MANPAGER"
++				$cattool "$catpage" | eval "$MANPAGER"
+@@ -349 +356 @@
+-	if ! eval "$cattool $manpage | $testline" ;then
++	if ! $cattool "$manpage" | eval "$testline"; then
+@@ -352,7 +359,3 @@
+-		else
+-			echo "This manpage needs groff(1) to be rendered" >&2
+-			echo "First install groff(1): " >&2
+-			echo "pkg install groff " >&2
+-			ret=1
+-		fi
+-		return
++			return
++		fi
++		echo "This manpage is not compatible with mandoc(1) and might display incorrectly." >&2
+@@ -365 +368 @@
+-		eval "$cattool $manpage | $pipeline"
++		$cattool "$manpage" | eval "$pipeline"
+@@ -458 +461 @@
+-		eval "$cattool $manpage | $pipeline"
++		$cattool "$manpage" | eval "$pipeline"
+@@ -475,2 +478,2 @@
+-			setup_cattool $manpage
+-			if man_check_for_so $manpage $(dirname $manpage); then
++			setup_cattool "$manpage"
++			if man_check_for_so "$manpage" "$(dirname "$manpage")"; then
+@@ -494 +497 @@
+-				if find_file $p $sect $MACHINE "$1"; then
++				if [ -n "$MACHINE" ] && find_file $p $sect "$MACHINE" "$1"; then
+@@ -508 +511 @@
+-				if find_file $p $sect $MACHINE_ARCH "$1"; then
++				if [ -n "$MACHINE_ARCH" ] && find_file $p $sect "$MACHINE_ARCH" "$1"; then
+@@ -551 +554 @@
+-	while getopts 'M:P:S:adfhkm:op:tw' cmd_arg; do
++	while getopts 'C:M:P:S:adfhkm:op:tw' cmd_arg; do
+@@ -552,0 +556 @@
++		C)	config_global=$OPTARG ;;
+@@ -604 +608 @@
+-	pages="$*"
++	page_count=$#
+@@ -615,8 +618,0 @@
+-	if [ -z "$MACHINE_ARCH" ]; then
+-		MACHINE_ARCH=$($SYSCTL -n hw.machine_arch)
+-	fi
+-	if [ -z "$MACHINE" ]; then
+-		MACHINE=$($SYSCTL -n hw.machine)
+-	fi
+-	decho "Using architecture: $MACHINE_ARCH:$MACHINE"
+-
+@@ -822 +818 @@
+-	local IFS bad cmd f good key keywords loc opt out path rval wlist
++	local IFS bad cmd f good key keywords loc opt out path rval wlist dirs filter
+@@ -848 +844,3 @@
+-			wlist="$wlist $path/$f"
++			wlist="$wlist:$path/$f"
++		else
++			dirs="$dirs:$path"
+@@ -854 +852 @@
+-				wlist="$wlist $path/$loc/$f"
++				wlist="$wlist:$path/$loc/$f"
+@@ -860 +858 @@
+-	if [ -z "$wlist" ]; then
++	if [ -z "$wlist$dirs" ]; then
+@@ -864,0 +863,4 @@
++	filter=.
++	if [ -n "$MANSECT" ]; then
++		filter="\(($(printf '%s' "$MANSECT" | tr : '|'))\).*[[:space:]]-[[:space:]]"
++	fi
+@@ -867 +869,7 @@
+-		out=$(grep -Ehi $opt -- "$key" $wlist)
++		out=$({
++			IFS=:
++			[ -z "$wlist" ] || cat ${wlist#:}
++			for path in ${dirs#:}; do
++				/usr/libexec/makewhatis.local "-o /dev/fd/1" "$path"
++			done
++		} | grep -Ehi $opt -- "$key" | grep -E "$filter")
+@@ -881 +889 @@
+-		echo -e "$good" | $MANPAGER
++		printf '%b\n' "$good" | eval "$MANPAGER"
+@@ -885 +893 @@
+-		echo -e "$bad" >&2
++		printf '%b\n' "$bad" >&2
+@@ -897 +905 @@
+-	*.gz)	cattool='/usr/bin/zcat' ;;
++	*.gz)	cattool='/usr/bin/zcat -f' ;;
+@@ -941 +949 @@
+-	while getopts 'd' cmd_arg; do
++	while getopts 'ds:' cmd_arg; do
+@@ -943,0 +952 @@
++		s)	MANSECT=$OPTARG ;;
+@@ -956 +965 @@
+-	echo "usage: $cmd [-d] keyword [...]"
++	echo "usage: $cmd [-d] [-s mansect] keyword [...]"
+@@ -964,2 +972,0 @@
+-	[ $(stat -f %i /usr/bin/man) -ne $(stat -f %i /usr/bin/apropos) ] && \
+-		exec apropos "$@"
+@@ -971 +978,2 @@
+-	if [ -z "$pages" ]; then
++	shift $(( $# - page_count ))
++	if [ $# -eq 0 ]; then
+@@ -977 +985 @@
+-	for page in $pages; do
++	for page; do
+@@ -1001,2 +1008,0 @@
+-	[ $(stat -f %i /usr/bin/man) -ne $(stat -f %i /usr/bin/whatis) ] && \
+-		exec whatis "$@"
+@@ -1017 +1022,0 @@
+-SYSCTL=/sbin/sysctl

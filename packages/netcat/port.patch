@@ -1,0 +1,10 @@
+--- a/netcat.c
++++ b/netcat.c
+@@ -70 +70 @@
+-#else // __has_include(<nw/private.h>)
++#elif __has_include(<network/conninfo.h>)
+@@ -1932,0 +1933 @@
++#if __has_include(<nw/private.h>) || __has_include(<network/conninfo.h>)
+@@ -2033,0 +2035,2 @@
++
++#endif

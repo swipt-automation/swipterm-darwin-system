@@ -1,0 +1,48 @@
+--- a/bind9/lib/lwres/lwconfig.c
++++ b/bind9/lib/lwres/lwconfig.c
+@@ -55,0 +56,2 @@
++#include <arpa/inet.h>
++#include <resolv.h>
+@@ -600,0 +603,39 @@
++static lwres_result_t
++system_resolver(lwres_context_t *ctx) {
++	struct __res_state state = {0};
++	union res_sockaddr_union servers[LWRES_CONFMAXNAMESERVERS];
++	lwres_conf_t *conf = &ctx->confdata;
++	int i, count;
++
++	if (res_ninit(&state) != 0)
++		return LWRES_R_NOTFOUND;
++	count = res_getservers(&state, servers, LWRES_CONFMAXNAMESERVERS);
++	for (i = 0; i < count && i < LWRES_CONFMAXNAMESERVERS; i++) {
++		lwres_addr_t *addr = &conf->nameservers[conf->nsnext];
++		if (servers[i].sin.sin_family == AF_INET && ctx->use_ipv4) {
++			addr->family = LWRES_ADDRTYPE_V4;
++			addr->length = NS_INADDRSZ;
++			memcpy(addr->address, &servers[i].sin.sin_addr, addr->length);
++		} else if (servers[i].sin.sin_family == AF_INET6 && ctx->use_ipv6) {
++			addr->family = LWRES_ADDRTYPE_V6;
++			addr->length = NS_IN6ADDRSZ;
++			addr->zone = servers[i].sin6.sin6_scope_id;
++			memcpy(addr->address, &servers[i].sin6.sin6_addr, addr->length);
++		} else {
++			continue;
++		}
++		conf->nsnext++;
++	}
++	for (i = 0; i < MAXDNSRCH && i < LWRES_CONFMAXSEARCH && state.dnsrch[i]; i++) {
++		conf->search[i] = lwres_strdup(ctx, state.dnsrch[i]);
++		if (!conf->search[i]) {
++			res_ndestroy(&state);
++			return LWRES_R_NOMEMORY;
++		}
++		conf->searchnxt++;
++	}
++	conf->ndots = state.ndots;
++	res_ndestroy(&state);
++	return LWRES_R_SUCCESS;
++}
++
+@@ -619 +660 @@
+-		return (LWRES_R_NOTFOUND);
++		return errno == ENOENT ? system_resolver(ctx) : LWRES_R_NOTFOUND;
