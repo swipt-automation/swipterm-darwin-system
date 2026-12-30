@@ -261,8 +261,19 @@ static IOReturn set_alternate(void *self, UInt8 alternate) {
     return status;
 }
 
-static IOReturn set_pipe_policy(void *, UInt8, UInt16, UInt8) {
-    return kIOReturnSuccess;
+// The host gives a pipe what its descriptor asks for.
+static IOReturn set_pipe_policy(void *self, UInt8 pipe, UInt16 packet_size, UInt8 interval) {
+    IOUSBEndpointProperties properties;
+    IOReturn status = pipe_properties_v3(self, pipe, &properties);
+    if (status != kIOReturnSuccess) {
+        return status;
+    }
+    if (packet_size > largest_packet(&properties) * (properties.bMaxBurst + 1)) {
+        return kIOReturnBadArgument;
+    }
+    bool unchanged = packet_size >= largest_packet(&properties) &&
+                     (properties.bTransferType != kUSBInterrupt || interval == properties.bInterval);
+    return unchanged ? kIOReturnSuccess : kIOReturnUnsupported;
 }
 
 static IOReturn available_bandwidth(void *, UInt32 *) {
@@ -481,9 +492,9 @@ static IOReturn destroy_low_latency_buffer(void *, void *buffer) {
 
 // MARK: - Streams and power
 
-static IOReturn supported_streams(void *, UInt8, UInt32 *count) {
+static IOReturn supported_streams(void *self, UInt8 pipe, UInt32 *count) {
     *count = 0;
-    return kIOReturnSuccess;
+    return pipe_status(self, pipe);
 }
 
 static IOReturn create_streams(void *, UInt8, UInt32) {
@@ -502,16 +513,18 @@ static IOReturn start_stream(void *, UInt8, UInt32, void *, UInt32, UInt32, UInt
     return kIOReturnUnsupported;
 }
 
+// There are no drivers in the kernel that would match the interface.
 static IOReturn register_driver(void *) {
     return kIOReturnSuccess;
 }
 
-static IOReturn set_device_idle_policy(void *, UInt32) {
-    return kIOReturnSuccess;
+static IOReturn set_device_idle_policy(void *self, UInt32) {
+    return object_of(self)->open ? kIOReturnUnsupported : kIOReturnNotOpen;
 }
 
-static IOReturn set_pipe_idle_policy(void *, UInt8, UInt32) {
-    return kIOReturnSuccess;
+static IOReturn set_pipe_idle_policy(void *self, UInt8 pipe, UInt32) {
+    IOReturn status = pipe_status(self, pipe);
+    return status == kIOReturnSuccess ? kIOReturnUnsupported : status;
 }
 
 const IOUSBInterfaceInterface942 interface_functions = {
