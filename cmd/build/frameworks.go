@@ -163,6 +163,12 @@ var frameworks = common.Map([]wrapper{
 	{installName: privateFrameworks + "AppServerSupport.framework/Versions/A/AppServerSupport", classes: []string{"OSLaunchdDomain", "OSLaunchdJob", "OSLaunchdJobInfo", "OSLaunchdJobExitStatus"}, links: []string{"Foundation"}},
 	{installName: privateFrameworks + "AppleSystemInfo.framework/Versions/A/AppleSystemInfo", standalone: true, links: []string{"CoreFoundation", "IOKit"}},
 	{installName: privateFrameworks + "AuthKit.framework/Versions/A/AuthKit", links: []string{"Foundation"}},
+	{
+		installName: privateFrameworks + "ConfigurationProfiles.framework/Versions/A/ConfigurationProfiles",
+		standalone:  true,
+		links:       []string{"Foundation", "CoreFoundation", "Security"},
+		cflags:      []string{"-Wno-deprecated-declarations"},
+	},
 	{installName: privateFrameworks + "CrashReporterSupport.framework/Versions/A/CrashReporterSupport", links: []string{"Foundation"}},
 	{installName: privateFrameworks + "DiskImages2.framework/Versions/A/DiskImages2", classes: []string{"DIAttachedDeviceInfo"}, links: []string{"Foundation"}},
 	{
