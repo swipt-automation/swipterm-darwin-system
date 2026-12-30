@@ -36,6 +36,8 @@ SWIPTERM_EXPORT
 @property(nonatomic, readonly) NSInteger numberOfComponents;
 @property(nonatomic, readonly) NSInteger type;
 @property(nonatomic, readonly) CGFloat alphaComponent;
+@property(class, nonatomic, readonly) NSColor *blackColor;
+@property(class, nonatomic, readonly) NSColor *whiteColor;
 + (NSColor *)colorWithColorSpace:(NSColorSpace *)space components:(const CGFloat *)values count:(NSInteger)count;
 + (NSColor *)colorWithSRGBRed:(CGFloat)r green:(CGFloat)g blue:(CGFloat)b alpha:(CGFloat)a;
 + (NSColor *)colorWithCalibratedRed:(CGFloat)r green:(CGFloat)g blue:(CGFloat)b alpha:(CGFloat)a;
