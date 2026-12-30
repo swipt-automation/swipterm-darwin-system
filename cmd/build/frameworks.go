@@ -41,6 +41,19 @@ var frameworks = common.Map([]wrapper{
 		},
 	},
 	{
+		installName: publicFrameworks + "UniformTypeIdentifiers.framework/Versions/A/UniformTypeIdentifiers",
+		prepare:     writeDeviceModelTypes,
+		links:       []string{"Foundation", "CoreFoundation"},
+	},
+	{
+		installName: "/usr/lib/swift/libswiftUniformTypeIdentifiers.dylib",
+		standalone:  true,
+		reexports: []string{
+			publicFrameworks + "UniformTypeIdentifiers.framework/Versions/A/UniformTypeIdentifiers",
+			hostPrefix + "/usr/lib/swift/libswiftUniformTypeIdentifiers.dylib",
+		},
+	},
+	{
 		installName: privateFrameworks + "UIFoundation.framework/Versions/A/UIFoundation",
 		standalone:  true,
 		from:        privateFrameworks + "UIFoundation.framework/Versions/A/UIFoundation",

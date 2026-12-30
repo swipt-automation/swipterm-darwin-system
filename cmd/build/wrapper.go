@@ -30,6 +30,8 @@ type wrapper struct {
 	links []string
 	// Whether its sources use libarchive, which it contains because the system has no library of it.
 	archives bool
+	// Runs before compiling sources to generate build-local inputs in directory.
+	prepare func(b *builder, directory string) error
 	// Compiler and linker arguments beyond those of every wrapper.
 	cflags  []string
 	ldflags []string
@@ -74,6 +76,12 @@ func (w wrapper) build(b *builder, directory string, root string) error {
 		}
 		w.cflags = append(slices.Clone(w.cflags), "-I"+archive.headers)
 		w.ldflags = slices.Concat(w.ldflags, []string{"-Wl,-load_hidden," + archive.library}, archive.links)
+	}
+	if w.prepare != nil {
+		if err := w.prepare(b, directory); err != nil {
+			return err
+		}
+		w.cflags = append(slices.Clone(w.cflags), "-I"+directory)
 	}
 	objects, err := w.compile(b, directory, sources, entries)
 	if err != nil {
