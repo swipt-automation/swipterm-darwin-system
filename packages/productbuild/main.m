@@ -44,6 +44,17 @@ NSString *temporary_path(NSString *name) {
     fputs("Usage: productbuild [--product <requirements-plist>] {--component <component-path> <install-path>} "
           "<product-output-path>\n"
           "\tBuild product with a self-contained bundle, e.g. for the Mac App Store\n\n"
+          "Usage: productbuild {--content <content-path>} <product-output-path>\n"
+          "\tBuild product with in-app content\n\n"
+          "Usage: productbuild [--product <requirements-plist>] {--root <root-path> <install-path>} "
+          "<product-output-path>\n"
+          "\tBuild product with an xcodebuild destination root\n\n"
+          "Usage: productbuild [options] --distribution <dist-path> [--package-path <search-path>] "
+          "<product-output-path>\n"
+          "\tBuild product with a distribution and the packages it references\n\n"
+          "Usage: productbuild --synthesize [--product <requirements-plist>] {--package <pkg-path>} "
+          "<distribution-output-path>\n"
+          "\tSynthesize and write a distribution from component packages\n\n"
           "See productbuild(1) for details.\n\n",
           stderr);
     exit(1);
@@ -53,19 +64,23 @@ typedef NS_ENUM(int, Option) {
     OptionCertificate = 256,
     OptionComponent,
     OptionCompression,
+    OptionContent,
     OptionExtraSignatures,
     OptionIdentifier,
+    OptionIgnored,
     OptionKeychain,
+    OptionLargePayload,
     OptionPlugins,
     OptionProduct,
     OptionQuiet,
+    OptionRoot,
     OptionScripts,
     OptionSignatureSize,
     OptionSourceControlInfo,
     OptionSymbolication,
+    OptionSynthesize,
     OptionTimestamp,
     OptionToolVersion,
-    OptionUnsupported,
     OptionVersion,
 };
 
@@ -73,28 +88,29 @@ static const struct option long_options[] = {
     {"cert", required_argument, NULL, OptionCertificate},
     {"component", required_argument, NULL, OptionComponent},
     {"component-compression", required_argument, NULL, OptionCompression},
-    {"content", required_argument, NULL, OptionUnsupported},
+    {"content", required_argument, NULL, OptionContent},
     {"distribution", required_argument, NULL, 'd'},
     {"extra-signatures-path", required_argument, NULL, OptionExtraSignatures},
     {"identifier", required_argument, NULL, OptionIdentifier},
     {"keychain", required_argument, NULL, OptionKeychain},
-    {"large-payload", no_argument, NULL, OptionUnsupported},
-    {"legacy", no_argument, NULL, OptionUnsupported},
-    {"net", no_argument, NULL, OptionUnsupported},
+    {"large-payload", no_argument, NULL, OptionLargePayload},
+    // These three change nothing on macOS either.
+    {"legacy", no_argument, NULL, OptionIgnored},
+    {"net", no_argument, NULL, OptionIgnored},
     {"package", required_argument, NULL, 'p'},
     {"package-path", required_argument, NULL, 'I'},
     {"plugins", required_argument, NULL, OptionPlugins},
     {"product", required_argument, NULL, OptionProduct},
     {"quiet", no_argument, NULL, OptionQuiet},
     {"resources", required_argument, NULL, 'r'},
-    {"root", required_argument, NULL, OptionUnsupported},
+    {"root", required_argument, NULL, OptionRoot},
     {"scripts", required_argument, NULL, OptionScripts},
     {"sign", required_argument, NULL, 's'},
     {"signature-size", required_argument, NULL, OptionSignatureSize},
-    {"snet", no_argument, NULL, OptionUnsupported},
+    {"snet", no_argument, NULL, OptionIgnored},
     {"source-control-info", required_argument, NULL, OptionSourceControlInfo},
     {"symbolication-path", required_argument, NULL, OptionSymbolication},
-    {"synthesize", no_argument, NULL, OptionUnsupported},
+    {"synthesize", no_argument, NULL, OptionSynthesize},
     {"timestamp", optional_argument, NULL, OptionTimestamp},
     {"tool-version", no_argument, NULL, OptionToolVersion},
     {"ui", required_argument, NULL, 'u'},
@@ -125,12 +141,89 @@ static NSDictionary *read_definition(NSString *path) {
     return definition;
 }
 
+typedef struct {
+    // The option that names the source, whose path and optional location follow.
+    int kind;
+    NSString *path;
+    NSString *location;
+} source;
+
+typedef struct {
+    payload_encoding encoding;
+    bool segments;
+} packaging;
+
+static void add_bundle(Product *product, const source *source, const packaging *packaging) {
+    BundleComponent *added = [product addComponentAtPath:source->path location:source->location];
+    NSString *minimum = product.minimumSystemVersions.firstObject;
+    // Older systems cannot read a payload with LZMA.
+    bool modern = packaging->encoding == ENCODING_LZMA && minimum &&
+                  [minimum compare:@"10.10" options:NSNumericSearch] != NSOrderedAscending;
+    [added writePackageWithEncoding:packaging->encoding == ENCODING_LZMA && !modern ? ENCODING_GZIP
+                                                                                    : packaging->encoding
+                           segments:packaging->segments
+               minimumSystemVersion:modern ? minimum : nil];
+}
+
+static void add_root(Product *product, const source *source, const packaging *packaging) {
+    BOOL directory;
+    if (![NSFileManager.defaultManager fileExistsAtPath:source->path isDirectory:&directory] || !directory) {
+        fail(@"Specified root path \"%@\" does not exist.", source->path);
+    }
+    NSString *type = source->kind == OptionContent ? @"in-app" : nil;
+    RootComponent *root = [[RootComponent alloc] initWithPath:source->path location:source->location contentType:type];
+    [root writePackageWithSegments:packaging->segments];
+    [product addComponent:root];
+}
+
+static Product *create_product(const source *sources, size_t count, const packaging *packaging,
+                               NSDictionary *definition) {
+    Product *product = [Product new];
+    if (packaging->segments) {
+        report(@"Enforcing a mandated minimum OS version of (12.0) because large payloads is turned on.");
+        [product requireSegments];
+    }
+    for (size_t index = 0; index < count; ++index) {
+        // A path to a file with a slash at the end does not exist.
+        if (sources[index].kind == 'p' && access(sources[index].path.fileSystemRepresentation, F_OK) != 0) {
+            fail(@"Specified package path \"%@\" does not exist.", sources[index].path);
+        }
+    }
+    for (size_t index = 0; index < count; ++index) {
+        if (sources[index].kind == OptionComponent) {
+            add_bundle(product, &sources[index], packaging);
+        }
+    }
+    for (size_t index = 0; index < count; ++index) {
+        const source *source = &sources[index];
+        if (source->kind == OptionComponent) {
+            continue;
+        }
+        if (source->kind == 'p') {
+            PackageComponent *package = [[PackageComponent alloc] initWithPath:source->path location:source->location];
+            if (package.segmented) {
+                [product requireSegments];
+            }
+            [product addComponent:package];
+        } else {
+            add_root(product, source, packaging);
+        }
+    }
+    if (definition) {
+        [product applyDefinition:definition];
+    }
+    return product;
+}
+
 int main(int argc, char *argv[]) {
     @autoreleasepool {
-        NSMutableArray<NSArray<NSString *> *> *components = [NSMutableArray array];
+        source *sources = calloc((size_t)argc, sizeof(*sources));
+        size_t source_count = 0;
+        NSMutableArray<NSString *> *package_paths = [NSMutableArray array];
         NSMutableArray<NSString *> *certificates = [NSMutableArray array];
-        NSString *definition_path = nil, *interface = nil, *identifier = nil, *version = nil;
+        NSString *definition_path = nil, *distribution_path = nil, *interface = nil, *identifier = nil, *version = nil;
         NSString *compression = @"default";
+        bool synthesizes = false, segments = false;
         product_content content = {};
         product_signature signature = {.certificates = certificates};
         int option, index = 0;
@@ -141,13 +234,18 @@ int main(int argc, char *argv[]) {
                 [certificates addObject:value];
                 break;
             case OptionComponent:
+            case OptionContent:
+            case OptionRoot:
+            case 'p': {
+                source *source = &sources[source_count++];
+                source->kind = option;
+                source->path = value;
                 // The path to install at may follow.
-                if (optind + 1 < argc && argv[optind][0] != '-') {
-                    [components addObject:@[ value, @(argv[optind++]) ]];
-                } else {
-                    [components addObject:@[ value ]];
+                if (option != OptionContent && optind + 1 < argc && argv[optind][0] != '-') {
+                    source->location = @(argv[optind++]);
                 }
                 break;
+            }
             case OptionCompression:
                 compression = value;
                 break;
@@ -159,6 +257,9 @@ int main(int argc, char *argv[]) {
                 break;
             case OptionKeychain:
                 signature.keychain = value;
+                break;
+            case OptionLargePayload:
+                segments = true;
                 break;
             case OptionPlugins:
                 content.plugins = value;
@@ -181,6 +282,9 @@ int main(int argc, char *argv[]) {
             case OptionSymbolication:
                 content.symbolication = value;
                 break;
+            case OptionSynthesize:
+                synthesizes = true;
+                break;
             case OptionTimestamp:
                 if (value && ![value isEqualToString:@"none"]) {
                     fail(@"unsupported --timestamp value \"%@\".", value);
@@ -200,13 +304,14 @@ int main(int argc, char *argv[]) {
                 interface = value;
                 break;
             case 'r':
-                // Only a distribution uses resources.
+                content.resources = value;
                 break;
             case 'd':
+                distribution_path = value;
+                break;
             case 'I':
-            case 'p':
-            case OptionUnsupported:
-                fail(@"only products of components are supported; use --component to specify the product contents.");
+                [package_paths addObject:value];
+                break;
             case 'h':
                 usage();
             default:
@@ -217,7 +322,15 @@ int main(int argc, char *argv[]) {
             usage();
         }
         NSString *output = @(argv[optind]);
-        if (!components.count) {
+        if (distribution_path && source_count) {
+            fail(@"--distribution cannot be used with --package, --component, --content or --root; use "
+                 @"--package-path to locate packages referenced by the given distribution.");
+        }
+        if (synthesizes && segments) {
+            fail(@"--synthesize cannot be used with --large-payload.\n"
+                 @"              The existing payload format used by the provided package(s) will be used.");
+        }
+        if (!distribution_path && !source_count) {
             fail(@"One of --distribution, --package, --component, --content or --root is required to specify the "
                  @"product contents.");
         }
@@ -232,25 +345,30 @@ int main(int argc, char *argv[]) {
             fail(@"--component-compression argument must be one of \"auto\", \"none\", \"legacy\", or \"default\".");
         }
 
-        NSDictionary *definition = definition_path ? read_definition(definition_path) : nil;
-        Product *product = [Product new];
-        for (NSArray<NSString *> *component in components) {
-            BundleComponent *added = [product addComponentAtPath:component[0]
-                                                  location:component.count > 1 ? component[1] : nil];
-            NSString *minimum = product.minimumSystemVersions.firstObject;
-            // Older systems cannot read a payload with LZMA.
-            bool modern = encoding.intValue == ENCODING_LZMA && minimum &&
-                          [minimum compare:@"10.10" options:NSNumericSearch] != NSOrderedAscending;
-            [added writePackageWithEncoding:encoding.intValue == ENCODING_LZMA && !modern
-                                                ? ENCODING_GZIP
-                                                : (payload_encoding)encoding.intValue
-                       minimumSystemVersion:modern ? minimum : nil];
+        if (distribution_path) {
+            Distribution *distribution = [[Distribution alloc] initWithPath:distribution_path
+                                                               packagePaths:package_paths
+                                                                  interface:interface];
+            content.resource_names = distribution.resources;
+            write_product(output, distribution.components, nil,
+                          [distribution documentWithIdentifier:identifier version:version], &content, &signature);
+            report(@"Wrote product to %@", output);
+            return 0;
         }
-        if (definition) {
-            [product applyDefinition:definition];
+        packaging packaging = {.encoding = (payload_encoding)encoding.intValue, .segments = segments};
+        Product *product = create_product(sources, source_count, &packaging,
+                                          definition_path ? read_definition(definition_path) : nil);
+        if (synthesizes) {
+            NSError *error = nil;
+            NSData *distribution = [product synthesizedDistributionForInterface:interface];
+            if (![distribution writeToFile:output options:NSDataWritingAtomic error:&error]) {
+                fail(@"Cannot write product to \"%@\". (%@)", output, error.localizedDescription);
+            }
+            report(@"Wrote synthesized distribution to %@", output);
+            return 0;
         }
         NSData *distribution = [product distributionForInterface:interface identifier:identifier version:version];
-        write_product(output, product, distribution, &content, &signature);
+        write_product(output, product.components, product.localizations, distribution, &content, &signature);
         report(@"Wrote product to %@", output);
         NSString *systems = product.supportedSystemVersions;
         if (systems) {

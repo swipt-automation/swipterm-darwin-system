@@ -279,8 +279,8 @@ NSString *add_signatures(xar_t archive, const product_signature *signature) {
     if (signer->timestamp) {
         report(@"Using timestamp authority for signature");
     }
-    report(@"Signing product with identity \"%@\" from keychain %@", common_name(certificate),
-           keychain_of(certificate));
+    report(@"Signing %@ with identity \"%@\" from keychain %@", signature->subject ?: @"product",
+           common_name(certificate), keychain_of(certificate));
     // The archive calls the signer when it is closed.
     void *context = (void *)CFBridgingRetain(signer);
     xar_signature_t signatures[] = {

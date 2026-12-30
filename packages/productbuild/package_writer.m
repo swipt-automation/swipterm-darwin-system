@@ -68,8 +68,9 @@ static void add_path(bm_walk *files, const bm_path *path) {
 static void list_file(bm_walk *files, NSMutableDictionary<NSString *, NSNumber *> *directories,
                       const packing *options, NSString *path, const struct stat *info, bool attributes) {
     NSString *file = [@(options->root) stringByAppendingPathComponent:path];
-    bool is_root = !path.length, bare = attributes || (is_root && options->item);
-    struct stat status = {.st_mode = is_root && options->item ? 0 : info->st_mode};
+    bool is_root = !path.length, partial = options->item || options->partial;
+    bool bare = attributes || (is_root && partial);
+    struct stat status = {.st_mode = is_root && partial ? 0 : info->st_mode};
     if (options->preserve_owner) {
         status.st_uid = info->st_uid;
         status.st_gid = info->st_gid;
@@ -102,7 +103,9 @@ NSString *write_contents(const packing *options, NSString *payload, NSString *bo
     listed.visit = ^(const char *path, const struct stat *info, bool attributes) {
         @autoreleasepool {
             list_file(&files, directories, options, @(path), info, attributes);
-            options->visit(path, info, attributes);
+            if (options->visit) {
+                options->visit(path, info, attributes);
+            }
         }
     };
     NSString *reason = write_payload(&listed, payload);

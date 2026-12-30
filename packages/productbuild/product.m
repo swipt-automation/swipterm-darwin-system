@@ -185,9 +185,11 @@ static NSComparisonResult compare_versions(NSString *left, NSString *right) {
 }
 
 @implementation Product {
-    NSMutableArray<BundleComponent *> *_components;
+    NSMutableArray<ProductComponent *> *_components;
     NSMutableDictionary<NSString *, NSMutableDictionary *> *_localizations;
+    // The bundle that the product is about, if any.
     BundleComponent *_primary;
+    bool _segments;
     // The requirements with the keys of a product definition.
     NSMutableDictionary *_requirements;
     NSArray<NSDictionary<NSString *, NSString *> *> *_systemVersionRanges;
@@ -257,7 +259,7 @@ static NSComparisonResult compare_versions(NSString *left, NSString *right) {
     if (!component.identifier) {
         fail(@"The component at \"%@\" is not a bundle.", path);
     }
-    for (BundleComponent *other in _components) {
+    for (ProductComponent *other in _components) {
         if ([other.identifier isEqualToString:component.identifier]) {
             fail(@"The bundle at \"%@\" has bundle identifier \"%@\", which is not unique for this product.", path,
                  component.identifier);
@@ -278,6 +280,20 @@ static NSComparisonResult compare_versions(NSString *left, NSString *right) {
         _primary = component;
     }
     return component;
+}
+
+- (void)addComponent:(ProductComponent *)component {
+    for (ProductComponent *other in _components) {
+        if ([other.identifier isEqualToString:component.identifier]) {
+            report(@"warning: multiple packages with identifier \"%@\"", component.identifier);
+            break;
+        }
+    }
+    [_components addObject:component];
+}
+
+- (void)requireSegments {
+    _segments = true;
 }
 
 - (void)applyDefinition:(NSDictionary *)definition {
@@ -334,6 +350,17 @@ static NSComparisonResult compare_versions(NSString *left, NSString *right) {
                     [versions addObject:oldest];
                 }
             }
+        }
+    }
+    if (_segments) {
+        static NSString *const oldest_with_segments = @"12.0.0";
+        for (NSString *version in versions.array) {
+            if (compare_versions(version, oldest_with_segments) == NSOrderedAscending) {
+                [versions removeObject:version];
+            }
+        }
+        if (!versions.count) {
+            [versions addObject:oldest_with_segments];
         }
     }
     return [versions.array sortedArrayUsingComparator:^(NSString *left, NSString *right) {
@@ -438,7 +465,7 @@ static NSComparisonResult compare_versions(NSString *left, NSString *right) {
     }
 }
 
-- (void)addChoices:(XMLElement *)distribution interface:(NSString *)interface {
+- (void)addChoices:(XMLElement *)distribution interface:(NSString *)interface included:(bool)included {
     XMLElement *outline = [distribution add:@"choices-outline"];
     [outline set:@"ui" to:interface];
     XMLElement *line = [outline add:@"line"];
@@ -447,13 +474,14 @@ static NSComparisonResult compare_versions(NSString *left, NSString *right) {
     [choice set:@"id" to:interface ?: @"default"];
     [choice set:@"title" to:_primary.name];
     [choice set:@"versStr" to:_primary.bundle.infoDictionary[@"CFBundleShortVersionString"]];
-    for (BundleComponent *component in _components) {
+    for (ProductComponent *component in _components) {
         NSString *identifier =
             interface ? [NSString stringWithFormat:@"%@-%@", interface, component.identifier] : component.identifier;
         [[line add:@"line"] set:@"choice" to:identifier];
         choice = [distribution add:@"choice"];
         [choice set:@"id" to:identifier];
-        [choice set:@"title" to:component.name];
+        [choice set:@"title"
+                 to:[component isKindOfClass:BundleComponent.class] ? ((BundleComponent *)component).name : nil];
         [choice set:@"visible" to:@"false"];
         [choice set:@"customLocation"
                  to:_requirements[@"install-location"][component.packageName] ?: component.location];
@@ -462,16 +490,30 @@ static NSComparisonResult compare_versions(NSString *left, NSString *right) {
         [package set:@"id" to:identifier];
         [package set:@"version" to:component.packageVersion];
         [package set:@"onConclusion" to:@"none"];
-        [package set:@"packageIdentifier" to:interface ? component.identifier : nil];
-        [package set:@"installKBytes" to:@(component.installSize)];
-        [package set:@"updateKBytes" to:@0];
-        package.text = [@"#" stringByAppendingString:component.packageName];
+        package.text = component.packageName;
+        if (included) {
+            [package set:@"packageIdentifier" to:interface ? component.identifier : nil];
+            [package set:@"installKBytes" to:@(component.installSize)];
+            [package set:@"updateKBytes" to:@0];
+            package.text = [@"#" stringByAppendingString:component.packageName];
+        }
     }
 }
 
 - (NSData *)distributionForInterface:(NSString *)interface
                           identifier:(NSString *)identifier
                              version:(NSString *)version {
+    return [self distributionForInterface:interface identifier:identifier version:version included:true];
+}
+
+- (NSData *)synthesizedDistributionForInterface:(NSString *)interface {
+    return [self distributionForInterface:interface identifier:nil version:nil included:false];
+}
+
+- (NSData *)distributionForInterface:(NSString *)interface
+                          identifier:(NSString *)identifier
+                             version:(NSString *)version
+                            included:(bool)included {
     XMLElement *distribution = [XMLElement named:@"installer-gui-script"];
     NSArray<NSString *> *minimums = self.minimumSystemVersions;
     bool requires_bundles = [_requirements[@"bundle"] count];
@@ -479,18 +521,23 @@ static NSComparisonResult compare_versions(NSString *left, NSString *right) {
     bool implied = !minimums.count && [self requiresGraphics];
     bool version2 = minimums.count || implied || requires_bundles || [_requirements[@"ram"] floatValue] > 0;
     [distribution set:@"minSpecVersion" to:version2 ? @2 : @1];
-    for (BundleComponent *component in _components) {
+    for (ProductComponent *component in _components) {
         XMLElement *package = [distribution add:@"pkg-ref"];
         [package set:@"id" to:interface ? [NSString stringWithFormat:@"%@-%@", interface, component.identifier]
                                         : component.identifier];
-        XMLElement *bundle = [[package add:@"bundle-version"] add:@"bundle"];
-        [bundle setAttributes:component.versionAttributes];
-        [bundle set:@"id" to:component.identifier];
-        [bundle set:@"path" to:component.path.lastPathComponent];
+        if (!included) {
+            continue;
+        }
+        XMLElement *versions = [package add:@"bundle-version"];
+        for (NSDictionary *bundle in component.bundles) {
+            [[versions add:@"bundle"] setAttributes:bundle];
+        }
     }
-    XMLElement *product = [distribution add:@"product"];
-    [product set:@"id" to:identifier ?: _primary.identifier];
-    [product set:@"version" to:version ?: _primary.bundle.infoDictionary[@"CFBundleShortVersionString"]];
+    if (_primary) {
+        XMLElement *product = [distribution add:@"product"];
+        [product set:@"id" to:identifier ?: _primary.identifier];
+        [product set:@"version" to:version ?: _primary.bundle.infoDictionary[@"CFBundleShortVersionString"]];
+    }
     if (_primary.name) {
         [distribution add:@"title"].text = _primary.name;
     }
@@ -513,10 +560,15 @@ static NSComparisonResult compare_versions(NSString *left, NSString *right) {
         [self addRequiredBundles:volume_check];
     }
     [self addInstallationCheck:distribution];
-    [self addChoices:distribution interface:interface];
+    [self addChoices:distribution interface:interface included:included];
     if (implied) {
         _systemVersionRanges = @[ @{@"min" : [self oldestCapableSystemVersion]} ];
         [self addSystemVersions:volume_check ?: [distribution add:@"volume-check"]];
+    }
+    if (!_primary && (identifier || version)) {
+        XMLElement *product = [distribution add:@"product"];
+        [product set:@"id" to:identifier];
+        [product set:@"version" to:version];
     }
     return distribution.document;
 }

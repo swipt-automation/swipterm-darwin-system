@@ -706,5 +706,6 @@ func buildProductBuild(b *builder, directory string, root string) error {
 		return err
 	}
 	return compileArchiver("usr/bin/productbuild", append(arguments,
-		"main.m", "archive.m", "component.m", "product.m", "signature.m", "xml.m")...)(b, directory, root)
+		filepath.Join(b.system("frameworks/PackageKit"), "payload.c"), "main.m", "archive.m", "component.m", "distribution.m",
+		"flat_package.m", "product.m", "signature.m", "xml.m")...)(b, directory, root)
 }

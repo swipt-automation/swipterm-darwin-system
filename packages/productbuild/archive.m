@@ -7,12 +7,17 @@
     fail(@"Cannot write product to \"%@\". (%@)", output, reason);
 }
 
-static void add_packages(xar_t archive, NSArray<BundleComponent *> *components) {
-    for (BundleComponent *component in components) {
-        xar_file_t folder = add_folder(archive, NULL, component.packageName);
-        add_file(archive, folder, @"Bom", component.bomPath);
-        add_uncompressed(archive, folder, @"Payload", component.payloadPath);
-        add_data(archive, folder, @"PackageInfo", component.packageInfo);
+static void add_packages(xar_t archive, NSString *output, NSArray<ProductComponent *> *components) {
+    NSMutableSet<NSString *> *names = [NSMutableSet set];
+    for (ProductComponent *component in components) {
+        if ([names containsObject:component.packageName]) {
+            continue;
+        }
+        [names addObject:component.packageName];
+        NSString *reason = [component addToArchive:archive];
+        if (reason) {
+            give_up(output, reason);
+        }
     }
 }
 
@@ -27,6 +32,32 @@ static void add_resources(xar_t archive, NSDictionary<NSString *, NSDictionary *
         xar_file_t folder = add_folder(archive, resources, [localization stringByAppendingPathExtension:@"lproj"]);
         add_data(archive, folder, @"Localizable.strings",
                  [texts.descriptionInStringsFileFormat dataUsingEncoding:NSUTF8StringEncoding]);
+    }
+}
+
+// Of the resources, a product only has the texts of each localization and the files that its distribution shows.
+static void add_shown_resources(xar_t archive, NSString *directory, NSArray<NSString *> *names) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSMutableArray<NSString *> *folders = [NSMutableArray arrayWithObject:@""];
+    for (NSString *item in [files contentsOfDirectoryAtPath:directory error:nil]) {
+        if ([item.pathExtension isEqualToString:@"lproj"]) {
+            [folders addObject:item];
+        }
+    }
+    xar_file_t resources = NULL;
+    for (NSString *folder in folders) {
+        xar_file_t target = NULL;
+        NSString *source = [directory stringByAppendingPathComponent:folder];
+        NSArray *wanted = folder.length ? [names arrayByAddingObject:@"Localizable.strings"] : names;
+        for (NSString *name in [NSOrderedSet orderedSetWithArray:wanted]) {
+            NSString *path = [source stringByAppendingPathComponent:name];
+            if (![files fileExistsAtPath:path]) {
+                continue;
+            }
+            resources = resources ?: add_folder(archive, NULL, @"Resources");
+            target = target ?: folder.length ? add_folder(archive, resources, folder) : resources;
+            add_file(archive, target, name.lastPathComponent, path);
+        }
     }
 }
 
@@ -66,8 +97,9 @@ static void add_scripts(xar_t archive, NSString *output, NSString *name, NSStrin
     add_uncompressed(archive, NULL, name, packed);
 }
 
-void write_product(NSString *path, Product *product, NSData *distribution, const product_content *content,
-                   const product_signature *signature) {
+void write_product(NSString *path, NSArray<ProductComponent *> *components,
+                   NSDictionary<NSString *, NSDictionary *> *localizations, NSData *distribution,
+                   const product_content *content, const product_signature *signature) {
     xar_t archive = create_package(path);
     if (!archive) {
         give_up(path, @(strerror(errno)));
@@ -78,8 +110,11 @@ void write_product(NSString *path, Product *product, NSData *distribution, const
             give_up(path, reason);
         }
     }
-    add_packages(archive, product.components);
-    add_resources(archive, product.localizations);
+    add_packages(archive, path, components);
+    add_resources(archive, localizations);
+    if (content->resources && content->resource_names) {
+        add_shown_resources(archive, content->resources, content->resource_names);
+    }
     add_directory(archive, @"Symbolication", content->symbolication);
     add_directory(archive, @"SourceControlInfo", content->source_control_info);
     add_directory(archive, @"ExtraSignatures", content->extra_signatures);
