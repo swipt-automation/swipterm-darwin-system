@@ -86,8 +86,12 @@ static IOReturn reenumerate(void *self, UInt32) {
     return change_device(self, USB_RESET, &request, sizeof(request));
 }
 
-static IOReturn suspend_device(void *, Boolean) {
-    return kIOReturnSuccess;
+// The host keeps devices awake and has no way to suspend them.
+static IOReturn suspend_device(void *self, Boolean suspend) {
+    if (!object_of(self)->open) {
+        return kIOReturnNotOpen;
+    }
+    return suspend ? kIOReturnUnsupported : kIOReturnSuccess;
 }
 
 static IOReturn abort_default_pipe(void *self) {
