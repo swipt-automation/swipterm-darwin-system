@@ -110,10 +110,13 @@ static NSDictionary *authenticate(Cryptex *component, uid_t uid, NSError **error
     return [record writeToURL:file error:error] ? record : nil;
 }
 
-static id mount(Cryptex *component, uid_t uid, NSError **error) {
+static id mount(Cryptex *component, NSData *expectedDigest, uid_t uid, NSError **error) {
     NSDictionary *record = authenticate(component, uid, error);
     if (!record) {
         return nil;
+    }
+    if (expectedDigest && (![expectedDigest isKindOfClass:NSData.class] || ![record[@"digest"] isEqual:expectedDigest])) {
+        return failure(error, EAUTH);
     }
     NSString *volume = [component.state stringByAppendingPathComponent:@"Volume"];
     if (![NSFileManager.defaultManager fileExistsAtPath:volume]) {
@@ -154,7 +157,7 @@ static id perform(NSDictionary *request, uid_t uid, NSError **error) {
         return authenticate(component, uid, error)[@"digest"];
     }
     if ([op isEqual:@"component.mount"]) {
-        return mount(component, uid, error);
+        return mount(component, request[@"digest"], uid, error);
     }
     if ([op isEqual:@"component.unmount"]) {
         NSDictionary *eject = @{
