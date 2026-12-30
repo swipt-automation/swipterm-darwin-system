@@ -108,7 +108,25 @@ static NSString *device_serial(id self, SEL command) {
     return anisette_identity()[@"X-Apple-I-SRL-NO"] ?: original_serial(self, command);
 }
 
+// MARK: - AKAccountManager
+
+@interface NSObject (AuthKit)
+- (id)authKitAccountWithAltDSID:(NSString *)identifier;
+@end
+
+// iOS before 18 has the method without the error only.
+static id account_with_identifier(id self, SEL, NSString *identifier, NSError **error) {
+    enum { INVALID_PARAMETERS = -7025 };
+
+    if (!identifier && error) {
+        *error = [NSError errorWithDomain:@"AKAuthenticationError" code:INVALID_PARAMETERS userInfo:nil];
+    }
+    return identifier ? [self authKitAccountWithAltDSID:identifier] : nil;
+}
+
 __attribute__((constructor)) static void replace_methods(void) {
+    class_addMethod(objc_getClass("AKAccountManager"), sel_registerName("authKitAccountWithAltDSID:error:"),
+                    (IMP)account_with_identifier, "@32@0:8@16^@24");
     Class session = objc_getClass("AKAppleIDSession"), device = objc_getClass("AKDevice");
 #define REPLACE(cls, name, function, original)                                                                         \
     original = (void *)method_setImplementation(class_getInstanceMethod(cls, sel_registerName(name)), (IMP)function)

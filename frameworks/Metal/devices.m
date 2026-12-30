@@ -54,6 +54,11 @@ SWIPTERM_EXPORT id MTLCreateSystemDefaultDevice(void) NS_RETURNS_RETAINED {
     return device;
 }
 
+// Gives another device in place of one that macOS does not prefer. The host has only one.
+SWIPTERM_EXPORT id _MTLOverrideCurrentPreferredDevice(id device NS_RELEASES_ARGUMENT) NS_RETURNS_RETAINED {
+    return device;
+}
+
 static NSArray *prepare_devices(NSArray *devices) {
     for (id device in devices) {
         prepare_device(device);
