@@ -2,9 +2,11 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"text/template"
 
 	E "github.com/sagernet/sing/common/exceptions"
@@ -94,7 +96,7 @@ var frameworkInfoPlist = template.Must(template.New("Info.plist").Parse(`<?xml v
 `))
 
 const (
-	frameworkHeader = "#pragma once\n\nconst char *swipterm_darwin_system_digest(void);\n"
+	frameworkHeader = "#pragma once\n\nconst char *swipterm_darwin_system_digest(void);\nconst char *swipterm_darwin_system_device_marketing_name(const char *model);\n"
 	moduleMap       = "framework module " + frameworkName + " {\n    header \"" + frameworkName + ".h\"\n    export *\n}\n"
 )
 
@@ -108,9 +110,40 @@ func (b *builder) writeXCFramework(imagePath string, digest string, archive bool
 	if err != nil {
 		return err
 	}
-	sourcePath := filepath.Join(stage, "digest.c")
-	source := "const char *swipterm_darwin_system_digest(void) {\n    return \"" + digest + "\";\n}\n"
-	err = os.WriteFile(sourcePath, []byte(source), 0o644)
+	entries, err := loadDeviceModelEntries()
+	if err != nil {
+		return err
+	}
+	var source bytes.Buffer
+	source.WriteString("#include <stddef.h>\n#include <stdlib.h>\n#include <string.h>\n\n")
+	fmt.Fprintf(&source, "const char *swipterm_darwin_system_digest(void) {\n    return %s;\n}\n\n", strconv.Quote(digest))
+	source.WriteString("struct swipterm_device_marketing_name {\n    const char *model;\n    const char *name;\n};\n\n")
+	source.WriteString("static const struct swipterm_device_marketing_name kSwiptermDeviceMarketingNames[] = {\n")
+	for _, entry := range entries {
+		fmt.Fprintf(&source, "    {%s, %s},\n", strconv.Quote(entry.model), strconv.Quote(entry.description))
+	}
+	source.WriteString(`};
+
+static int compare_device_marketing_name(const void *key, const void *element) {
+    const struct swipterm_device_marketing_name *entry = element;
+    return strcmp((const char *)key, entry->model);
+}
+
+const char *swipterm_darwin_system_device_marketing_name(const char *model) {
+    if (!model || !model[0]) {
+        return NULL;
+    }
+    const struct swipterm_device_marketing_name *entry = bsearch(
+        model,
+        kSwiptermDeviceMarketingNames,
+        sizeof(kSwiptermDeviceMarketingNames) / sizeof(kSwiptermDeviceMarketingNames[0]),
+        sizeof(kSwiptermDeviceMarketingNames[0]),
+        compare_device_marketing_name);
+    return entry ? entry->name : NULL;
+}
+`)
+	sourcePath := filepath.Join(stage, "system.c")
+	err = os.WriteFile(sourcePath, source.Bytes(), 0o644)
 	if err != nil {
 		return err
 	}
@@ -191,7 +224,7 @@ func (b *builder) buildFrameworkSlice(clang string, libtool string, stage string
 		}
 	}
 
-	objectPath := filepath.Join(sliceDir, "digest.o")
+	objectPath := filepath.Join(sliceDir, "system.o")
 	err = tool.Run(exec.Command(clang, "-target", platform.target, "-isysroot", sdkPath, "-O2", "-fno-common",
 		"-ffile-prefix-map="+b.repository+"=.", "-c", sourcePath, "-o", objectPath))
 	if err != nil {
