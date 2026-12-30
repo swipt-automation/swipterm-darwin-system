@@ -620,6 +620,20 @@ var commands = []pkg{
 		),
 		ship: []string{"sbin/*", "usr/sbin/*"},
 	},
+	{
+		name: "mount",
+		build: func(b *builder, directory string, root string) error {
+			frameworks := b.system("frameworks")
+			return steps(
+				compile("sbin/mount", slices.Concat(ownSource, []string{
+					"-fobjc-arc", "-iquote", frameworks, "mount.m", filepath.Join(frameworks, "libsystem_swipterm.tbd"),
+					"-framework", "Foundation",
+				})...),
+				hardlinks("sbin/mount", "sbin/umount"),
+			)(b, directory, root)
+		},
+		ship: []string{"sbin/mount", "sbin/umount"},
+	},
 	ownCommand("sandbox-exec"),
 	// Apple publishes no source of the current sw_vers; this one reads the system version as it does.
 	ownCommand("sw_vers", "-framework", "CoreFoundation"),
