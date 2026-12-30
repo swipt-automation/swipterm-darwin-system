@@ -61,29 +61,32 @@ bool remove_if_present(NSString *path, NSError **error) {
     return false;
 }
 
-static id perform(NSDictionary *request, uid_t uid, pid_t pid, bool (^progress)(uint64_t), NSError **error) {
+static id perform(NSDictionary *request, uid_t uid, StorageClient *client, bool (^progress)(uint64_t), NSError **error) {
     NSString *operation = [request isKindOfClass:NSDictionary.class] ? request[@"operation"] : nil;
     if (![operation isKindOfClass:NSString.class]) {
-        return nil;
+        return failure(error, EINVAL);
     }
     if ([operation hasPrefix:@"asset."]) {
         return asset_request(request, uid, progress, error);
     }
     return [operation hasPrefix:@"component."] ? component_request(request, uid, error)
-                                               : image_request(request, uid, pid, error);
+                                               : image_request(request, uid, client, error);
 }
 
-static void respond(xpc_connection_t peer, xpc_object_t message, bool (^progress)(uint64_t)) {
+static void respond(xpc_connection_t peer, StorageClient *client, xpc_object_t message, bool (^progress)(uint64_t)) {
     size_t length = 0;
     const void *bytes = xpc_dictionary_get_data(message, "request", &length);
     xpc_object_t reply = xpc_dictionary_create_reply(message);
     if (!bytes || !reply) {
         return;
     }
+    if (!client.pid) {
+        client.pid = xpc_connection_get_pid(peer);
+    }
     NSData *data = [NSData dataWithBytesNoCopy:(void *)bytes length:length freeWhenDone:NO];
     NSDictionary *request = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:NULL];
     NSError *error = nil;
-    id result = perform(request, xpc_connection_get_euid(peer), xpc_connection_get_pid(peer), progress, &error);
+    id result = perform(request, xpc_connection_get_euid(peer), client, progress, &error);
     if (result && error) {
         result = @{
             @"result" : result,
@@ -110,15 +113,17 @@ static void respond(xpc_connection_t peer, xpc_object_t message, bool (^progress
 
 static void accept_peer(xpc_connection_t peer) {
     __block atomic_bool closed = false;
+    StorageClient *client = [StorageClient new];
     xpc_connection_set_event_handler(peer, ^(xpc_object_t event) {
         if (event == XPC_ERROR_CONNECTION_INVALID) {
             closed = true;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ images_close(client); });
         }
         if (xpc_get_type(event) != XPC_TYPE_DICTIONARY) {
             return;
         }
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-            respond(peer, event, ^bool(uint64_t bytes) {
+            respond(peer, client, event, ^bool(uint64_t bytes) {
                 xpc_object_t update = xpc_dictionary_create(NULL, NULL, 0);
                 xpc_dictionary_set_uint64(update, "progress", bytes);
                 xpc_connection_send_message(peer, update);
@@ -137,8 +142,12 @@ int main(void) {
         if (!images_start(&error)) {
             NSLog(@"images: %@", error);
         }
-        if (!assets_start(&error) || !components_start(&error)) {
+        if (!assets_start(&error)) {
             NSLog(@"assets: %@", error);
+            error = nil;
+        }
+        if (!components_start(&error)) {
+            NSLog(@"components: %@", error);
         }
         listener = xpc_connection_create_mach_service("io.swipt.storaged", NULL, XPC_CONNECTION_MACH_SERVICE_LISTENER);
         xpc_connection_set_event_handler(listener, ^(xpc_object_t event) {

@@ -166,7 +166,7 @@ static id perform(NSDictionary *request, uid_t uid, NSError **error) {
             @"unmount" : @YES,
             @"force" : @([request[@"force"] boolValue])
         };
-        id result = image_request(eject, uid, 0, error);
+        id result = image_request(eject, uid, nil, error);
         return *error ? nil : result;
     }
     return failure(error, ENOTSUP);

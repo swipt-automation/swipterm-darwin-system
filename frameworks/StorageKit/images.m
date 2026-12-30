@@ -23,7 +23,7 @@ SWIPTERM_EXPORT
 @property(strong) SKMountParams *mountParams;
 @property BOOL readOnly;
 @property BOOL stdinPassPhrase;
-// Whether the image stays attached only until the process exits.
+// Whether the image stays attached only as long as the SKDiskImage.
 @property BOOL isManagedAttach;
 @end
 
@@ -88,7 +88,24 @@ SWIPTERM_EXPORT
 @property(readonly) BOOL isAttached;
 @end
 
-@implementation SKDiskImage
+static NSString *resolve_path(NSString *path) {
+    char buffer[PATH_MAX];
+    return realpath(path.fileSystemRepresentation, buffer) ? @(buffer) : path.stringByStandardizingPath;
+}
+
+@implementation SKDiskImage {
+    NSString *_source;
+    dispatch_queue_t _queue;
+    // storaged keeps a managed image attached while this is open.
+    xpc_connection_t _handle;
+}
+
+- (void)dealloc {
+    if (_handle) {
+        storage_send(_handle, _queue, @{@"operation" : @"release", @"source" : _source}, nil);
+        xpc_connection_cancel(_handle);
+    }
+}
 
 - (instancetype)initWithURL:(NSURL *)url error:(NSError **)error {
     if (![url checkResourceIsReachableAndReturnError:error]) {
@@ -96,30 +113,70 @@ SWIPTERM_EXPORT
     }
     if ((self = [super init])) {
         _imageURL = url;
+        _source = resolve_path(url.path);
+        _queue = dispatch_queue_create("io.swipt.storaged", DISPATCH_QUEUE_SERIAL);
     }
     return self;
 }
 
 - (BOOL)isAttached {
-    return find_image(@"source", _imageURL.path) != nil;
+    return find_image(@"source", _source) != nil;
 }
 
 - (SKDisk *)attachWithParams:(SKDiskImageAttachParams *)params error:(NSError **)error {
-    NSString *source = _imageURL.path;
-    if (!storage_request(@{@"operation" : @"attach", @"source" : source, @"managed" : @(params.isManagedAttach)}, nil,
-                         error)) {
+    BOOL alreadyAttached = find_image(@"source", _source) != nil;
+    NSDictionary *request = @{
+        @"operation" : @"attach",
+        @"source" : _source,
+        @"managed" : @(params.isManagedAttach),
+        @"writable" : @(!params.readOnly),
+    };
+    BOOL opened = NO;
+    if (params.isManagedAttach && !_handle) {
+        _handle = storage_connect(_queue, nil);
+        opened = YES;
+    }
+    if (!(params.isManagedAttach ? storage_send(_handle, _queue, request, error)
+                                 : storage_request(request, nil, error))) {
+        if (opened) {
+            xpc_connection_cancel(_handle);
+            _handle = nil;
+        }
         return nil;
     }
     NSString *mountPoint = params.mountParams.mountPoint.path;
-    if (mountPoint && ![image_at_path(mountPoint)[@"source"] isEqual:source] &&
-        !storage_request(@{@"operation" : @"mount", @"source" : source, @"mount" : mountPoint}, nil, error)) {
+    // An image that is mounted already stays where it is.
+    if (mountPoint && !find_image(@"source", _source)[@"mount"]) {
+        NSMutableDictionary *mountRequest = [@{
+            @"operation" : @"mount",
+            @"source" : _source,
+            @"mount" : resolve_path(mountPoint),
+            @"nobrowse" : @(params.mountParams.noBrowse),
+        } mutableCopy];
+        if (params.readOnly || params.mountParams.readOnly) {
+            mountRequest[@"readonly"] = @YES;
+        }
+        if (!storage_request(mountRequest, nil, error)) {
+            if (params.isManagedAttach) {
+                storage_send(_handle, _queue, @{@"operation" : @"release", @"source" : _source}, nil);
+            } else if (!alreadyAttached) {
+                storage_request(@{@"operation" : @"eject", @"source" : _source}, nil, nil);
+            }
+            return nil;
+        }
+    }
+    NSDictionary *image = find_image(@"source", _source);
+    if (!image) {
+        if (error) {
+            *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:ENODEV userInfo:nil];
+        }
         return nil;
     }
-    return [[SKDisk alloc] initWithImage:find_image(@"source", source)];
+    return [[SKDisk alloc] initWithImage:image];
 }
 
 - (BOOL)ejectWithError:(NSError **)error {
-    return eject(_imageURL.path, error);
+    return eject(_source, error);
 }
 
 @end

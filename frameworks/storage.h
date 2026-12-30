@@ -3,16 +3,7 @@
 #import <xpc/xpc.h>
 #import "swipterm.h"
 
-static inline id storage_request(NSDictionary *request, void (^progress)(uint64_t), NSError **error) {
-    NSData *data = [NSPropertyListSerialization dataWithPropertyList:request
-                                                              format:NSPropertyListBinaryFormat_v1_0
-                                                             options:0
-                                                               error:error];
-    if (!data) {
-        return nil;
-    }
-    dispatch_queue_t queue = dispatch_queue_create("io.swipt.storaged", DISPATCH_QUEUE_SERIAL);
-    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+static inline xpc_connection_t storage_connect(dispatch_queue_t queue, void (^progress)(uint64_t)) {
     xpc_connection_t connection = xpc_connection_create_mach_service("io.swipt.storaged", queue, 0);
     xpc_connection_set_event_handler(connection, ^(xpc_object_t event) {
         if (progress && xpc_get_type(event) == XPC_TYPE_DICTIONARY) {
@@ -20,6 +11,19 @@ static inline id storage_request(NSDictionary *request, void (^progress)(uint64_
         }
     });
     xpc_connection_activate(connection);
+    return connection;
+}
+
+static inline id storage_send(xpc_connection_t connection, dispatch_queue_t queue, NSDictionary *request,
+                              NSError **error) {
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:request
+                                                              format:NSPropertyListBinaryFormat_v1_0
+                                                             options:0
+                                                               error:error];
+    if (!data) {
+        return nil;
+    }
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
     xpc_object_t message = xpc_dictionary_create(NULL, NULL, 0);
     xpc_dictionary_set_data(message, "request", data.bytes, data.length);
     __block id value;
@@ -39,7 +43,6 @@ static inline id storage_request(NSDictionary *request, void (^progress)(uint64_
         dispatch_semaphore_signal(done);
     });
     dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
-    xpc_connection_cancel(connection);
     if (status && error) {
         *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:status userInfo:nil];
     }
@@ -52,6 +55,14 @@ static inline id storage_request(NSDictionary *request, void (^progress)(uint64_
         return value[@"result"];
     }
     return value;
+}
+
+static inline id storage_request(NSDictionary *request, void (^progress)(uint64_t), NSError **error) {
+    dispatch_queue_t queue = dispatch_queue_create("io.swipt.storaged", DISPATCH_QUEUE_SERIAL);
+    xpc_connection_t connection = storage_connect(queue, progress);
+    id result = storage_send(connection, queue, request, error);
+    xpc_connection_cancel(connection);
+    return result;
 }
 
 // The attached image with the BSD name `device` and the mount point `mount`, where given.
