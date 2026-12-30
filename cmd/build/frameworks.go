@@ -25,8 +25,8 @@ var frameworks = common.Map([]wrapper{
 		// Hosts before the Swift overlay of Foundation moved into Foundation.framework have it here.
 		reexports: []string{hostPrefix + "/usr/lib/swift/libswiftFoundation.dylib"},
 		classes: []string{
-			"NSZipFileArchive", "NSXMLNode", "NSXMLElement", "NSXMLDocument", "NSTask", "NSAppleEventDescriptor",
-			"NSAppleEventManager", "NSDistributedLock", "NSDistributedNotificationCenter",
+			"NSZipFileArchive", "NSXMLNode", "NSXMLElement", "NSXMLDocument", "NSXMLDTD", "NSTask", "NSAppleEventDescriptor",
+			"NSAppleEventManager", "NSAppleScript", "NSDistributedLock", "NSDistributedNotificationCenter",
 		},
 		links:  []string{"CoreFoundation", "libxml2", "libxslt", "libarchive", "libswiftCore"},
 		cflags: []string{"-Wno-unused-parameter", "-iwithsysroot/usr/include/libxml2"},
@@ -306,6 +306,7 @@ var frameworks = common.Map([]wrapper{
 	{installName: publicFrameworks + "AddressBook.framework/Versions/A/AddressBook", links: []string{"AppKit", "Foundation"}},
 	{installName: publicFrameworks + "ExecutionPolicy.framework/Versions/A/ExecutionPolicy", standalone: true, links: []string{"Foundation"}},
 	{installName: publicFrameworks + "OSLog.framework/Versions/A/OSLog", links: []string{"Foundation"}},
+	{installName: publicFrameworks + "ScriptingBridge.framework/Versions/A/ScriptingBridge", standalone: true, links: []string{"CoreServices", "Foundation", "CoreFoundation"}},
 	{installName: publicFrameworks + "AppleScriptKit.framework/Versions/A/AppleScriptKit", standalone: true, links: []string{"Foundation"}},
 	{installName: publicFrameworks + "Automator.framework/Versions/A/Automator", standalone: true, links: []string{"AppKit", "Foundation"}},
 	{installName: publicFrameworks + "DiscRecording.framework/Versions/A/DiscRecording", standalone: true, links: []string{"Foundation"}},

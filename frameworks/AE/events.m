@@ -47,7 +47,7 @@ SWIPTERM_EXPORT OSErr AEPutParamDesc(AppleEvent *event, AEKeyword key, const AED
     if (!event_storage(event) || !item) {
         return paramErr;
     }
-    event_storage(event)[@(key)] = [event_storage(item) copy] ?: @{@"type" : @(item->descriptorType)};
+    put_param(event_storage(event), key, [event_storage(item) copy] ?: @{@"type" : @(item->descriptorType)});
     return noErr;
 }
 
@@ -56,13 +56,15 @@ SWIPTERM_EXPORT OSErr CreateObjSpecifier(DescType cls, AEDesc *container, DescTy
     if (!out || !data || !container) {
         return paramErr;
     }
-    *out = event_desc(
-        typeObjectSpecifier, @{
-            @(keyAEDesiredClass) : @(cls),
-            @(keyAEKeyForm) : @(form),
-            @(keyAEContainer) : [event_storage(container) copy] ?: @{},
-            @(keyAEKeyData) : [event_storage(data) copy] ?: @{}
-        });
+    AEDesc spec = event_desc(typeObjectSpecifier, nil);
+    NSMutableDictionary *storage = event_storage(&spec);
+    put_param(storage, keyAEDesiredClass,
+              @{@"type" : @(typeType), @"data" : [NSData dataWithBytes:&cls length:sizeof(cls)]});
+    put_param(storage, keyAEKeyForm,
+              @{@"type" : @(typeEnumerated), @"data" : [NSData dataWithBytes:&form length:sizeof(form)]});
+    put_param(storage, keyAEContainer, [event_storage(container) copy] ?: @{@"type" : @(container->descriptorType)});
+    put_param(storage, keyAEKeyData, [event_storage(data) copy] ?: @{@"type" : @(data->descriptorType)});
+    *out = spec;
     if (dispose) {
         release_event(container);
         release_event(data);
@@ -77,16 +79,29 @@ SWIPTERM_EXPORT OSStatus AESendMessage(const AppleEvent *event, AppleEvent *repl
     }
     NSDictionary *target = event_storage(event)[@"target"];
     NSData *address = target[@"data"];
-    if ([target[@"type"] unsignedIntValue] == typeKernelProcessID && address.length == sizeof(pid_t)) {
+    DescType targetType = [target[@"type"] unsignedIntValue];
+    if (targetType == typeKernelProcessID && address.length == sizeof(pid_t)) {
         pid_t pid;
         [address getBytes:&pid length:sizeof(pid)];
         if (pid != getpid()) {
             return procNotFound;
         }
-    }
-    if ([target[@"type"] unsignedIntValue] == typeApplicationBundleID) {
+    } else if (targetType == typeApplicationBundleID) {
         NSString *identifier = [[NSString alloc] initWithData:address encoding:NSUTF8StringEncoding];
         if (![identifier isEqual:NSBundle.mainBundle.bundleIdentifier]) {
+            return procNotFound;
+        }
+    } else if (targetType == typeApplicationURL) {
+        NSString *text = [[NSString alloc] initWithData:address encoding:NSUTF8StringEncoding];
+        NSURL *url = text ? [NSURL URLWithString:text] : nil;
+        if (![url isEqual:NSBundle.mainBundle.bundleURL]) {
+            return procNotFound;
+        }
+    } else if (targetType == typeProcessSerialNumber && address.length == sizeof(ProcessSerialNumber)) {
+        enum { CURRENT_PROCESS = 2 };
+        ProcessSerialNumber psn;
+        [address getBytes:&psn length:sizeof(psn)];
+        if (psn.highLongOfPSN != 0 || (psn.lowLongOfPSN != CURRENT_PROCESS && psn.lowLongOfPSN != (UInt32)getpid())) {
             return procNotFound;
         }
     }
