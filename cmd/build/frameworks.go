@@ -143,7 +143,9 @@ var frameworks = common.Map([]wrapper{
 	{
 		installName: publicFrameworks + "ServiceManagement.framework/Versions/A/ServiceManagement",
 		standalone:  true,
+		classes:     []string{"SMAppService"},
 		links:       []string{"Foundation", "CoreFoundation"},
+		cflags:      []string{"-Wno-deprecated-declarations"},
 	},
 	{installName: privateFrameworks + "AppServerSupport.framework/Versions/A/AppServerSupport", classes: []string{"OSLaunchdDomain", "OSLaunchdJob", "OSLaunchdJobInfo", "OSLaunchdJobExitStatus"}, links: []string{"Foundation"}},
 	{installName: privateFrameworks + "AppleSystemInfo.framework/Versions/A/AppleSystemInfo", standalone: true, links: []string{"CoreFoundation", "IOKit"}},
