@@ -136,7 +136,7 @@ extern NSString *const NSAppearanceNameLightContent;
 }
 
 - (void)encodeWithCoder:(NSCoder *)coder {
-    [coder encodeObject:_name forKey:@"NSName"];
+    [coder encodeObject:_name forKey:@"NSAppearanceName"];
 }
 
 @end
