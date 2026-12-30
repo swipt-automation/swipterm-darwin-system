@@ -396,7 +396,7 @@ static bool learn(NSString *path) {
 // Files
 
 static bool expand_member(xar_t archive, xar_file_t file, NSString *target, bool payloads) {
-    bool payload = [target.lastPathComponent isEqualToString:@"Payload"];
+    bool payload = is_payload(target);
     bool packed = payload ? payloads : [target.lastPathComponent isEqualToString:@"Scripts"];
     payload_encoding encoding = 0;
     NSString *reason = extract_member(archive, file, target, packed ? &encoding : NULL);
@@ -492,7 +492,7 @@ static bool list_payload(NSString *package) {
     }
     __block bool listed = true;
     each_member(archive, ^(xar_file_t file, NSString *path) {
-        if (![path.lastPathComponent isEqualToString:@"Payload"]) {
+        if (!is_payload(path)) {
             return;
         }
         payload *content = payload_open(archive, file);

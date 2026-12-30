@@ -17,6 +17,10 @@ void each_member(xar_t archive, void (^action)(xar_file_t file, NSString *path))
     xar_iter_free(iterator);
 }
 
+bool is_payload(NSString *path) {
+    return [@[ @"Payload", @"LargeSegmentedPayload" ] containsObject:path.lastPathComponent];
+}
+
 NSString *extract_member(xar_t archive, xar_file_t file, NSString *target, payload_encoding *unpacked) {
     NSString *path = member_path(file);
     const char *type = nullptr;

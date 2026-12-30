@@ -21,6 +21,7 @@ enum { BATCH_BLOCKS = 8, BLOCK_SIZE = 16 << 20, READ_SIZE = 1 << 20, FIELD_LIMIT
 
 // The size of a file has 11 octal digits.
 static const off_t size_limit = 1ll << 33;
+static const off_t segment_size = 1ll << 30;
 
 typedef struct {
     ino_t inode;
@@ -122,6 +123,36 @@ static bool write_header(packer *packer, const char *path, const struct stat *in
     return archive_input(packer, header, sizeof(header) - 1) && archive_input(packer, path, strlen(path) + 1);
 }
 
+static bool write_content(packer *packer, const char *source, int input, off_t rest) {
+    while (rest > 0) {
+        ssize_t size = read(input, packer->buffer, (size_t)MIN(rest, READ_SIZE));
+        if (size <= 0) {
+            errno = size ? errno : EIO;
+            return fail(packer, source);
+        }
+        if (!archive_input(packer, packer->buffer, (size_t)size)) {
+            return false;
+        }
+        rest -= size;
+    }
+    return true;
+}
+
+static bool write_segments(packer *packer, const char *source, const char *path, const struct stat *info,
+                           uint32_t number, int input, off_t rest) {
+    struct stat segment = *info;
+    segment.st_nlink = 1;
+    while (rest > 0) {
+        off_t size = MIN(rest, segment_size);
+        if (!write_header(packer, path, &segment, number, size) || !write_content(packer, source, input, size)) {
+            return false;
+        }
+        rest -= size;
+        number = packer->count++;
+    }
+    return true;
+}
+
 static bool write_file(packer *packer, const char *source, const char *path, const struct stat *info,
                        uint32_t number) {
     int input = open(source, O_RDONLY | O_NOFOLLOW);
@@ -131,22 +162,15 @@ static bool write_file(packer *packer, const char *source, const char *path, con
         close(input);
         return false;
     }
-    bool written = false;
-    if (current.st_size >= size_limit) {
-        errno = EFBIG;
-        fail(packer, source);
+    bool written;
+    if (current.st_size < size_limit) {
+        written = write_header(packer, path, info, number, current.st_size) &&
+                  write_content(packer, source, input, current.st_size);
+    } else if (packer->options->segments) {
+        written = write_segments(packer, source, path, info, number, input, current.st_size);
     } else {
-        written = write_header(packer, path, info, number, current.st_size);
-    }
-    for (off_t rest = current.st_size; written && rest > 0;) {
-        ssize_t size = read(input, packer->buffer, (size_t)MIN(rest, READ_SIZE));
-        if (size <= 0) {
-            errno = size ? errno : EIO;
-            written = fail(packer, source);
-        } else {
-            written = archive_input(packer, packer->buffer, (size_t)size);
-            rest -= size;
-        }
+        errno = EFBIG;
+        written = fail(packer, source);
     }
     close(input);
     return written;
@@ -223,7 +247,10 @@ static bool write_link(packer *packer, const char *source, const char *path, con
 }
 
 static bool write_item(packer *packer, const FTSENT *item, const char *path) {
-    const struct stat *info = item->fts_statp;
+    struct stat *info = item->fts_statp;
+    if (packer->options->replace_user && info->st_uid == getuid()) {
+        info->st_uid = info->st_gid = 0;
+    }
     if (item->fts_info == FTS_DNR || item->fts_info == FTS_ERR || item->fts_info == FTS_NS) {
         errno = item->fts_errno;
         return fail(packer, item->fts_accpath);
@@ -273,7 +300,12 @@ static bool write_tree(packer *packer) {
         }
         char *path;
         asprintf(&path, "./%s", item->fts_path + prefix);
-        written = write_item(packer, item, path);
+        if (options->exclude && options->exclude(path + 2)) {
+            // A directory comes again after its files, of which there are none now.
+            fts_set(tree, item, FTS_SKIP);
+        } else {
+            written = write_item(packer, item, path);
+        }
         free(path);
     }
     if (tree) {

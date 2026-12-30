@@ -228,10 +228,14 @@ static BOOL create_directory(NSString *path, mode_t mode, NSError **error) {
 
 #pragma mark Extraction
 
+static NSString *payload_member(PKPackage *package) {
+    return [package sizeOfMember:@"LargeSegmentedPayload"] ? @"LargeSegmentedPayload" : @"Payload";
+}
+
 - (BOOL)extract:(NSError **)error {
     uint64_t total = 1;
     for (PackageInstallation *installation in _installations) {
-        total += [installation.package sizeOfMember:@"Payload"];
+        total += [installation.package sizeOfMember:payload_member(installation.package)];
     }
     __block uint64_t extracted = 0;
     for (PackageInstallation *installation in _installations) {
@@ -248,7 +252,12 @@ static BOOL create_directory(NSString *path, mode_t mode, NSError **error) {
                     self->_progress = 80.0 * (double)extracted / (double)total;
                 },
         };
-        if (![self extractMember:@"Payload" of:package to:installation.root mode:0755 options:files error:error] ||
+        if (![self extractMember:payload_member(package)
+                              of:package
+                              to:installation.root
+                            mode:0755
+                         options:files
+                           error:error] ||
             ![self extractMember:@"Scripts"
                               of:package
                               to:installation.scripts

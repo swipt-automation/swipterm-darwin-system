@@ -398,9 +398,11 @@ static NSDictionary *summarize_package(PackageReference *reference, NSString *lo
         return summary;
     }
     NSString *path = [directory stringByAppendingPathComponent:reference.path];
-    NSString *payload = [reference.path stringByAppendingPathComponent:@"Payload"];
-    if ([NSFileManager.defaultManager fileExistsAtPath:[path stringByAppendingPathComponent:@"Payload"]]) {
-        summary[@"payload-path"] = payload;
+    for (NSString *name in @[ @"LargeSegmentedPayload", @"Payload" ]) {
+        if ([NSFileManager.defaultManager fileExistsAtPath:[path stringByAppendingPathComponent:name]]) {
+            summary[@"payload-path"] = [reference.path stringByAppendingPathComponent:name];
+            break;
+        }
     }
     ExpandedPackage *package = [[ExpandedPackage alloc] initWithDirectory:path];
     PKPackageInfo *info = package.info;

@@ -1,6 +1,7 @@
 #include <dirent.h>
 #include <sys/param.h>
 #include <sys/xattr.h>
+#import "expand.h"
 #import "package_writer.h"
 #import "pkgutil.h"
 
@@ -51,7 +52,7 @@ static bool add_directory(xar_t archive, xar_file_t folder, NSString *directory)
             // A directory that cannot be read to its end does not stop the others.
             add_directory(archive, xar_add_folder(archive, folder, item->d_name, &info), path);
         } else {
-            bool packed = [@[ @"Payload", @"LargeSegmentedPayload" ] containsObject:name];
+            bool packed = is_payload(name);
             xar_opt_set(archive, XAR_OPT_COMPRESSION, packed ? XAR_OPT_VAL_NONE : XAR_OPT_VAL_BZIP);
             added = add_file(archive, folder, name, path) ||
                     fail(@"Error encountered while adding file to package: %@", path);
@@ -74,10 +75,17 @@ static bool is_directory(NSString *path) {
     return [NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&directory] && directory;
 }
 
+static NSString *payload_path(NSString *directory) {
+    NSString *segmented = [directory stringByAppendingPathComponent:@"LargeSegmentedPayload"];
+    return [NSFileManager.defaultManager fileExistsAtPath:segmented]
+               ? segmented
+               : [directory stringByAppendingPathComponent:@"Payload"];
+}
+
 // All payloads get the encoding that the first one had before it was expanded.
 static payload_encoding original_encoding(NSString *product) {
     NSString *package = nil;
-    if (is_directory([product stringByAppendingPathComponent:@"Payload"])) {
+    if (is_directory(payload_path(product))) {
         package = product;
     } else {
         for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:product error:nil]) {
@@ -119,6 +127,7 @@ static NSString *add_payload(xar_t archive, xar_file_t folder, NSString *directo
             packing options = {
                 .root = directory.fileSystemRepresentation,
                 .encoding = encoding,
+                .segments = [directory.lastPathComponent isEqualToString:@"LargeSegmentedPayload"],
                 .preserve_owner = true,
                 .attributes = true,
                 .visit =
@@ -133,7 +142,7 @@ static NSString *add_payload(xar_t archive, xar_file_t folder, NSString *directo
             NSString *reason = write_contents(&options, payload, bom);
             if (!reason) {
                 add_file(archive, folder, @"Bom", bom);
-                add_uncompressed(archive, folder, @"Payload", payload);
+                add_uncompressed(archive, folder, directory.lastPathComponent, payload);
                 set_payload_size(info, count, size);
             }
             return reason;
@@ -152,7 +161,7 @@ static NSString *add_package(xar_t archive, xar_file_t folder, NSString *directo
         return error.localizedDescription;
     }
     NSString *reason = nil;
-    NSString *payload = [directory stringByAppendingPathComponent:@"Payload"];
+    NSString *payload = payload_path(directory);
     NSString *scripts = [directory stringByAppendingPathComponent:@"Scripts"];
     if (is_directory(payload)) {
         reason = add_payload(archive, folder, payload, encoding, info);

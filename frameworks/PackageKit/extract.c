@@ -4,6 +4,7 @@
 #include <archive_entry.h>
 #include <copyfile.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -135,11 +136,52 @@ static bool includes(const extraction *options, const char *path) {
     return included;
 }
 
+// Adds the segment to the end of the file.
+static int extract_segment(struct archive *reader, const char *path) {
+    struct stat info;
+    int file = lstat(path, &info) == 0 && S_ISREG(info.st_mode) && chmod(path, info.st_mode | S_IWUSR) == 0
+                   ? open(path, O_WRONLY | O_NOFOLLOW)
+                   : -1;
+    int status = file < 0 ? ARCHIVE_FATAL : ARCHIVE_OK;
+    while (status == ARCHIVE_OK) {
+        const void *bytes;
+        size_t size;
+        la_int64_t offset;
+        status = archive_read_data_block(reader, &bytes, &size, &offset);
+        for (size_t done = 0; status == ARCHIVE_OK && done < size;) {
+            ssize_t written = pwrite(file, (const char *)bytes + done, size - done, info.st_size + offset + (off_t)done);
+            if (written < 0 && errno != EINTR) {
+                status = ARCHIVE_FATAL;
+            }
+            done += (size_t)(written < 0 ? 0 : written);
+        }
+        if (status == ARCHIVE_FATAL) {
+            break;
+        }
+    }
+    if (status == ARCHIVE_EOF && (fchmod(file, info.st_mode) != 0 ||
+                                  futimens(file, (struct timespec[]){info.st_atimespec, info.st_mtimespec}) != 0)) {
+        status = ARCHIVE_FATAL;
+    }
+    if (status != ARCHIVE_EOF && !archive_error_string(reader)) {
+        archive_set_error(reader, errno, "%s: %s", path, strerror(errno));
+    }
+    if (file >= 0) {
+        close(file);
+    }
+    return status == ARCHIVE_EOF ? ARCHIVE_OK : status;
+}
+
 static int extract_entry(struct archive *reader, struct archive *writer, struct archive_entry *entry,
-                         const extraction *options, sidecars *sidecars) {
+                         const extraction *options, sidecars *sidecars, char **previous) {
     const char *path = relative_path(archive_entry_pathname(entry));
     if (path[0] == '\0' || !includes(options, path)) {
         return ARCHIVE_OK;
+    }
+    bool continues = *previous && archive_entry_filetype(entry) == AE_IFREG && strcmp(*previous, path) == 0;
+    if (!continues) {
+        free(*previous);
+        *previous = strdup(path);
     }
     const char *hardlink = archive_entry_hardlink(entry);
     if (hardlink) {
@@ -154,6 +196,9 @@ static int extract_entry(struct archive *reader, struct archive *writer, struct 
         }
     }
     set_path(entry, archive_entry_copy_pathname, options->directory, path);
+    if (continues) {
+        return extract_segment(reader, archive_entry_pathname(entry));
+    }
     if (is_sidecar(archive_entry_pathname(entry))) {
         sidecars->paths = realloc(sidecars->paths, (sidecars->count + 1) * sizeof(char *));
         sidecars->paths[sidecars->count++] = strdup(archive_entry_pathname(entry));
@@ -168,9 +213,11 @@ char *payload_extract(payload *payload, const extraction *options) {
                                                (options->preserve_owner ? ARCHIVE_EXTRACT_OWNER | ARCHIVE_EXTRACT_PERM
                                                                         : 0));
     __block sidecars sidecars = {};
+    __block char *previous = nullptr;
     char *reason = read_entries(payload, options->progress, ^(struct archive *reader, struct archive_entry *entry) {
-        return extract_entry(reader, writer, entry, options, &sidecars);
+        return extract_entry(reader, writer, entry, options, &sidecars, &previous);
     });
+    free(previous);
     if (archive_write_close(writer) != ARCHIVE_OK && !reason) {
         reason = strdup(archive_error_string(writer));
     }
