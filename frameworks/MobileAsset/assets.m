@@ -15,7 +15,13 @@
 
 typedef void (^Completion)(NSInteger, NSError *);
 
+// Of MAOperationResult and MADownloadResult.
+enum { OPERATION_FAILED = 2, OPERATION_INVALID = 5, DOWNLOAD_NO_STANDARD_URL = 25 };
+
 static void complete(Completion callback, NSString *operation, NSInteger result, NSError *underlying) {
+    if (!callback) {
+        return;
+    }
     NSError *error = nil;
     if (result) {
         error = [NSError errorWithDomain:[@"com.apple.MobileAssetError." stringByAppendingString:operation]
@@ -26,7 +32,7 @@ static void complete(Completion callback, NSString *operation, NSInteger result,
 }
 
 static NSDictionary *encoded_options(NSObject *options) {
-    return [options ?: [objc_lookUpClass("MADownloadOptions") new] encodeAsPlist];
+    return [options ?: [objc_lookUpClass("MADownloadOptions") new] encodeAsPlist] ?: @{};
 }
 
 // Where this process gets the catalog of a type from, by type. A type without its own values has those of "".
@@ -58,8 +64,21 @@ SWIPTERM_EXPORT NSInteger MASetPallasEnabled(NSString *type, BOOL enabled) {
     return set_server_value(type, @"enabled", @(enabled));
 }
 
-SWIPTERM_EXPORT BOOL MAGetPallasEnabled(NSString *type) {
+static BOOL pallas_enabled(NSString *type) {
     return [server_value(type, @"enabled") ?: @YES boolValue];
+}
+
+SWIPTERM_EXPORT NSInteger MAGetPallasEnabled(NSString *type, BOOL *enabled) {
+    if (enabled) {
+        *enabled = pallas_enabled(type);
+    }
+    return 0;
+}
+
+// Without Pallas, macOS gets catalogs as files from such a server. storaged gets them from Pallas only.
+SWIPTERM_EXPORT NSInteger MASetServerUrlOverride(NSString *type, NSString *server) {
+    (void)type;
+    return server ? OPERATION_FAILED : 0;
 }
 
 SWIPTERM_EXPORT NSInteger MASetPallasAudienceForType(NSString *audience, NSString *type) {
@@ -75,11 +94,14 @@ SWIPTERM_EXPORT NSString *MAGetPallasAudience(NSString *type) {
 }
 
 SWIPTERM_EXPORT NSInteger MASetPallasUrlForType(NSURL *url, NSString *type) {
+    if (url && ![url isKindOfClass:NSURL.class]) {
+        return OPERATION_INVALID;
+    }
     return set_server_value(type, @"server", url.absoluteString);
 }
 
 SWIPTERM_EXPORT NSInteger MASetPallasUrl(NSURL *url) {
-    return set_server_value(nil, @"server", url.absoluteString);
+    return MASetPallasUrlForType(url, nil);
 }
 
 SWIPTERM_EXPORT NSURL *MAGetPallasUrlForType(NSString *type) {
@@ -105,6 +127,11 @@ static NSDictionary *query(NSString *type, BOOL installed, NSError **error) {
 @implementation SwiptermAsset
 
 + (void)startCatalogDownload:(NSString *)type options:(id)options completionWithError:(Completion)callback {
+    if (!pallas_enabled(type)) {
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0),
+                       ^{ complete(callback, @"Download", DOWNLOAD_NO_STANDARD_URL, nil); });
+        return;
+    }
     NSMutableDictionary *request =
         [@{@"operation" : @"asset.catalog", @"type" : type, @"options" : encoded_options(options)} mutableCopy];
     request[@"audience"] = server_value(type, @"audience");
@@ -167,9 +194,10 @@ static NSDictionary *query(NSString *type, BOOL installed, NSError **error) {
 }
 
 - (void)logAsset {
-    NSDictionary *properties = @{@"AssetType" : self.assetType, @"AssetState" : @(_state), @"AssetId" : _assetId};
+    NSDictionary *properties =
+        @{@"AssetType" : self.assetType ?: @"", @"AssetState" : @(_state), @"AssetId" : _assetId ?: @""};
     id asset = [[objc_lookUpClass("MAAsset") alloc]
-        initWithAttributes:@{@"AssetProperties" : _attributes, @"AssetAddedProperties" : properties}];
+        initWithAttributes:@{@"AssetProperties" : _attributes ?: @{}, @"AssetAddedProperties" : properties}];
     [asset logAsset];
 }
 
@@ -208,7 +236,9 @@ static NSDictionary *query(NSString *type, BOOL installed, NSError **error) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         NSNumber *result = storage_request(
             @{@"operation" : @"asset.cancel", @"type" : self.assetType, @"id" : self.assetId}, nil, NULL);
-        callback(result ? result.integerValue : 1);
+        if (callback) {
+            callback(result ? result.integerValue : 1);
+        }
     });
 }
 
@@ -259,8 +289,11 @@ static NSDictionary *query(NSString *type, BOOL installed, NSError **error) {
                 uint64_t expected = [self.attributes[@"_DownloadSize"] unsignedLongLongValue];
                 [notification setTotalExpected:expected];
                 [notification setTotalWritten:written];
-                [notification setExpectedTimeRemaining:(NSDate.timeIntervalSinceReferenceDate - start) *
-                                                       (expected - written) / written];
+                double remaining = written > 0 && expected > written
+                                       ? (NSDate.timeIntervalSinceReferenceDate - start) * (double)(expected - written) /
+                                             (double)written
+                                       : 0;
+                [notification setExpectedTimeRemaining:remaining];
                 self.progress(notification);
             },
             &error);
@@ -310,7 +343,11 @@ static NSDictionary *query(NSString *type, BOOL installed, NSError **error) {
 }
 
 - (NSInteger)queryMetaDataSync {
-    NSDictionary *records = query(self.assetType, _returnTypes == 1, NULL);
+    return [self queryWithError:NULL];
+}
+
+- (NSInteger)queryWithError:(NSError **)error {
+    NSDictionary *records = query(self.assetType, _returnTypes == 1, error);
     if (!records) {
         return 3;
     }
@@ -341,7 +378,11 @@ static NSDictionary *query(NSString *type, BOOL installed, NSError **error) {
 
 - (void)queryMetaDataWithError:(Completion)callback {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0),
-                   ^{ complete(callback, @"Query", [self queryMetaDataSync], nil); });
+                   ^{
+                       NSError *error = nil;
+                       NSInteger result = [self queryWithError:&error];
+                       complete(callback, @"Query", result, error);
+                   });
 }
 
 @end
