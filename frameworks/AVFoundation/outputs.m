@@ -1,5 +1,7 @@
 #import "capture.h"
 
+#include <sys/mount.h>
+
 @implementation SwiptermCaptureOutput {
     NSMutableArray<SwiptermCaptureConnection *> *_connections;
 }
@@ -110,6 +112,8 @@
 @property(nonatomic) int64_t minFreeDiskSpaceLimit;
 @property(nonatomic, copy) NSDictionary<NSString *, id> *audioSettings;
 @property(nonatomic, copy) NSArray<AVMetadataItem *> *metadata;
+@property(nonatomic, readonly) CMTime fragmentInterval;
+@property(nonatomic, readonly, getter=isDiskFull) BOOL diskFull;
 @end
 
 @implementation SwiptermCaptureFileOutput {
@@ -127,6 +131,17 @@
     _maxRecordedDuration = kCMTimeInvalid;
     _pauseStart = kCMTimeInvalid;
     return self;
+}
+
+- (CMTime)fragmentInterval {
+    return kCMTimeInvalid;
+}
+
+- (BOOL)isDiskFull {
+    struct statfs volume;
+    NSURL *directory = _outputFileURL.URLByDeletingLastPathComponent;
+    return _minFreeDiskSpaceLimit > 0 && directory != nil && statfs(directory.fileSystemRepresentation, &volume) == 0 &&
+           (int64_t)(volume.f_bavail * volume.f_bsize) < _minFreeDiskSpaceLimit;
 }
 
 - (NSDictionary *)writerSettingsForType:(AVFileType)type {
@@ -161,6 +176,7 @@
                                                outputSettings:[self writerSettingsForType:type]];
         input.expectsMediaDataInRealTime = YES;
         writer.metadata = _metadata ?: @[];
+        writer.movieFragmentInterval = self.fragmentInterval;
         [writer addInput:input];
         error = [writer startWriting] ? nil : writer.error;
     }
@@ -233,22 +249,26 @@
 }
 
 - (void)setPaused:(BOOL)paused {
+    id<AVCaptureFileOutputRecordingDelegate> delegate;
+    NSURL *url;
     @synchronized(self) {
         if (_writer == nil || _paused == paused) {
             return;
         }
         _paused = paused;
+        delegate = _recordingDelegate;
+        url = _outputFileURL;
     }
     SEL selector = paused ? @selector(captureOutput:didPauseRecordingToOutputFileAtURL:fromConnections:)
                           : @selector(captureOutput:didResumeRecordingToOutputFileAtURL:fromConnections:);
-    if ([_recordingDelegate respondsToSelector:selector]) {
+    if ([delegate respondsToSelector:selector]) {
         if (paused) {
-            [_recordingDelegate captureOutput:(AVCaptureFileOutput *)self
-                didPauseRecordingToOutputFileAtURL:_outputFileURL
+            [delegate captureOutput:(AVCaptureFileOutput *)self
+                didPauseRecordingToOutputFileAtURL:url
                                    fromConnections:(NSArray *)self.connections];
         } else {
-            [_recordingDelegate captureOutput:(AVCaptureFileOutput *)self
-                didResumeRecordingToOutputFileAtURL:_outputFileURL
+            [delegate captureOutput:(AVCaptureFileOutput *)self
+                didResumeRecordingToOutputFileAtURL:url
                                     fromConnections:(NSArray *)self.connections];
         }
     }
@@ -283,8 +303,10 @@
             didOutputSampleBuffer:samples
                    fromConnection:(AVCaptureConnection *)connection];
     }
-    NSError *reason;
+    NSError *reason = nil;
     BOOL starts = NO;
+    id<AVCaptureFileOutputRecordingDelegate> recordingDelegate = nil;
+    NSURL *url = nil;
     @synchronized(self) {
         if (_writer == nil) {
             return;
@@ -301,6 +323,8 @@
         time = CMTimeSubtract(time, _pausedDuration);
         starts = CMTIME_COMPARE_INLINE(_recordedDuration, ==, kCMTimeZero);
         if (starts) {
+            recordingDelegate = _recordingDelegate;
+            url = _outputFileURL;
             [_writer startSessionAtSourceTime:time];
         }
         CMSampleBufferRef timed = nullptr;
@@ -324,6 +348,8 @@
             code = AVErrorMaximumDurationReached;
         } else if (_maxRecordedFileSize > 0 && self.recordedFileSize >= _maxRecordedFileSize) {
             code = AVErrorMaximumFileSizeReached;
+        } else if (self.diskFull) {
+            code = AVErrorDiskFull;
         }
         if (code != 0) {
             reason = [NSError errorWithDomain:AVFoundationErrorDomain
@@ -331,10 +357,10 @@
                                      userInfo:@{AVErrorRecordingSuccessfullyFinishedKey : @YES}];
         }
     }
-    if (starts && [_recordingDelegate respondsToSelector:@selector(captureOutput:
-                                                             didStartRecordingToOutputFileAtURL:fromConnections:)]) {
-        [_recordingDelegate captureOutput:(AVCaptureFileOutput *)self
-            didStartRecordingToOutputFileAtURL:_outputFileURL
+    if (starts && [recordingDelegate respondsToSelector:@selector(captureOutput:
+                                                            didStartRecordingToOutputFileAtURL:fromConnections:)]) {
+        [recordingDelegate captureOutput:(AVCaptureFileOutput *)self
+            didStartRecordingToOutputFileAtURL:url
                                fromConnections:(NSArray *)self.connections];
     }
     if (reason != nil) {
@@ -349,6 +375,16 @@
 @end
 
 @implementation SwiptermCaptureMovieFileOutput
+
+- (instancetype)init {
+    self = [super init];
+    _movieFragmentInterval = CMTimeMake(10, 1);
+    return self;
+}
+
+- (CMTime)fragmentInterval {
+    return _movieFragmentInterval;
+}
 
 - (void)startRecordingToOutputFileURL:(NSURL *)url
                     recordingDelegate:(id<AVCaptureFileOutputRecordingDelegate>)delegate {
