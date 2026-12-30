@@ -1,6 +1,0 @@
-/.build/
-/.swiftpm/
-/build/
-/Frameworks/LibSwiptermDarwinSystem.xcframework/
-__pycache__/
-.DS_Store
