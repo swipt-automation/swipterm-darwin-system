@@ -32,7 +32,7 @@ type graft struct {
 	target string
 }
 
-var packages = slices.Concat(libraries, commands, unixCommands,  security, frameworks)
+var packages = slices.Concat(libraries, commands, unixCommands, missingCommands, security, frameworks)
 
 func (b *builder) buildPackage(p pkg) error {
 	directory := filepath.Join(b.work, "build", p.name)

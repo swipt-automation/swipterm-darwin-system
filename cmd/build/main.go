@@ -89,7 +89,7 @@ func run(names []string, pack bool, image string, archive bool) error {
 		for _, stage := range []struct {
 			packages    []pkg
 			concurrency int
-		}{{libraries, 1}, {slices.Concat(commands, unixCommands,  security, frameworks), 4}} {
+		}{{libraries, 1}, {slices.Concat(commands, unixCommands, missingCommands, security, frameworks), 4}} {
 			var group errgroup.Group
 			group.SetLimit(stage.concurrency)
 			for _, p := range stage.packages {
