@@ -31,7 +31,7 @@ $(CMAKE_BIN)/cmake:
 	tar -xzf $(CMAKE_DIR).tar.gz -C $(CMAKE_DIR) --strip-components=1
 
 clean:
-	rm -rf build Frameworks
+	rm -rf build Frameworks/LibSwiptermDarwinSystem.xcframework
 
 fmt:
 	golangci-lint fmt
