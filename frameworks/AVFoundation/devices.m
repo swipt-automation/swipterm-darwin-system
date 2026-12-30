@@ -184,7 +184,7 @@ static UInt32 device_number(AudioObjectID object, AudioObjectPropertySelector se
 }
 
 - (BOOL)isConnected {
-    return YES;
+    return device_number(_object, kAudioDevicePropertyDeviceIsAlive) != 0;
 }
 
 - (BOOL)isSuspended {
@@ -192,7 +192,8 @@ static UInt32 device_number(AudioObjectID object, AudioObjectPropertySelector se
 }
 
 - (BOOL)isInUseByAnotherApplication {
-    return NO;
+    pid_t owner = (pid_t)device_number(_object, kAudioDevicePropertyHogMode);
+    return owner > 0 && owner != getpid();
 }
 
 - (NSArray *)linkedDevices {

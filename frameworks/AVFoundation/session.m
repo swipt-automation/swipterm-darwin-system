@@ -125,6 +125,9 @@
 
 - (void)dealloc {
     [self stop];
+    if (_format != nullptr) {
+        CFRelease(_format);
+    }
 }
 
 - (SwiptermCaptureDevice *)device {
@@ -168,6 +171,44 @@
     return NO;
 }
 
+- (void)applyChannelsToBuffer:(AudioQueueBufferRef)buffer {
+    if (_description.mFormatID != kAudioFormatLinearPCM || _description.mBytesPerFrame == 0 ||
+        _description.mChannelsPerFrame != _audioChannels.count || _audioChannels.count == 0) {
+        return;
+    }
+    UInt32 frames = buffer->mAudioDataByteSize / _description.mBytesPerFrame;
+    UInt32 size = _description.mBytesPerFrame / _description.mChannelsPerFrame;
+    AudioFormatFlags kind = _description.mFormatFlags &
+                            (kAudioFormatFlagIsFloat | kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsBigEndian);
+    for (NSUInteger channel = 0; channel < _audioChannels.count; ++channel) {
+        float gain = _audioChannels[channel].enabled ? _audioChannels[channel].volume : 0;
+        uint8_t *sample = (uint8_t *)buffer->mAudioData + channel * size;
+        for (UInt32 frame = 0; gain != 1 && frame < frames; ++frame, sample += _description.mBytesPerFrame) {
+            if (gain == 0) {
+                memset(sample, 0, size);
+            } else if ((kind & (kAudioFormatFlagIsFloat | kAudioFormatFlagIsBigEndian)) == kAudioFormatFlagIsFloat &&
+                       size == sizeof(float)) {
+                float value;
+                memcpy(&value, sample, sizeof(value));
+                value *= gain;
+                memcpy(sample, &value, sizeof(value));
+            } else if (kind == kAudioFormatFlagIsSignedInteger && size == sizeof(int16_t)) {
+                int16_t value;
+                memcpy(&value, sample, sizeof(value));
+                double scaled = value * (double)gain;
+                value = scaled >= INT16_MAX ? INT16_MAX : scaled <= INT16_MIN ? INT16_MIN : (int16_t)scaled;
+                memcpy(sample, &value, sizeof(value));
+            } else if (kind == kAudioFormatFlagIsSignedInteger && size == sizeof(int32_t)) {
+                int32_t value;
+                memcpy(&value, sample, sizeof(value));
+                double scaled = value * (double)gain;
+                value = scaled >= INT32_MAX ? INT32_MAX : scaled <= INT32_MIN ? INT32_MIN : (int32_t)scaled;
+                memcpy(sample, &value, sizeof(value));
+            }
+        }
+    }
+}
+
 - (void)deliver:(AudioQueueBufferRef)buffer
            time:(const AudioTimeStamp *)time
         packets:(UInt32)count
@@ -175,9 +216,7 @@
     if (count == 0 || !_enabled || !_inputPorts.firstObject.enabled) {
         return;
     }
-    if (_description.mFormatID == kAudioFormatLinearPCM && !_audioChannels.firstObject.enabled) {
-        memset(buffer->mAudioData, 0, buffer->mAudioDataByteSize);
-    }
+    [self applyChannelsToBuffer:buffer];
     CMBlockBufferRef data = nullptr;
     CMSampleBufferRef samples = nullptr;
     OSStatus status =
