@@ -49,8 +49,9 @@ void swipterm_creation_end(void *creation);
 // Whether the guest loader has mapped this host library. Older runners do not expose their mappings.
 bool swipterm_host_library_is_mapped(const char *host_executable) __attribute__((weak_import));
 
-// Shows the directory `source` read-only at `path`, as the volume `device` of `owner`. Only for root.
-int swipterm_mount(const char *source, const char *path, uid_t owner, dev_t device);
+// Shows the directory `source` at `path`, as the volume `device` of `owner`. Only for root.
+// `flags` may have MNT_RDONLY and MNT_DONTBROWSE.
+int swipterm_mount(const char *source, const char *path, uid_t owner, dev_t device, int flags);
 // unmount(2) that tells which process keeps the volume busy.
 int swipterm_unmount(const char *path, int flags, pid_t *busy);
 

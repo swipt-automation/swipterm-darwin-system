@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
+#include <time.h>
 #include <unistd.h>
 
 @interface DiskEntry : NSObject
@@ -17,7 +18,9 @@
 @property uint64_t size;
 @property mode_t mode;
 @property bool alias;
+@property bool discard;
 @property bool terminated;
+@property struct timespec modified;
 @end
 
 @implementation DiskEntry
@@ -193,7 +196,8 @@ static int read_listing(FILE *reader, NSMutableArray *records, bool *hfs) {
     if (fields) {
         [records addObject:fields];
     }
-    if (!listing || !records.count) {
+    // An APFS volume without files has no records.
+    if (!listing || (!records.count && *hfs)) {
         return EINVAL;
     }
     return supported ? 0 : ENOTSUP;
@@ -225,6 +229,28 @@ static mode_t file_mode(NSString *text) {
         }
     }
     return mode;
+}
+
+// 7-Zip prints dates in local time, with as many digits of a second as the file system has.
+static struct timespec file_time(NSString *text) {
+    struct tm fields = {.tm_isdst = -1};
+    const char *rest = text ? strptime(text.UTF8String, "%Y-%m-%d %H:%M:%S", &fields) : NULL;
+    if (!rest) {
+        return (struct timespec){.tv_nsec = UTIME_OMIT};
+    }
+    struct timespec time = {.tv_sec = mktime(&fields)};
+    if (*rest == '.') {
+        long unit = NSEC_PER_SEC / 10;
+        for (++rest; *rest >= '0' && *rest <= '9'; ++rest, unit /= 10) {
+            time.tv_nsec += (*rest - '0') * unit;
+        }
+    }
+    return time;
+}
+
+static int set_time(DiskEntry *item) {
+    const struct timespec times[2] = {{.tv_nsec = UTIME_OMIT}, item.modified};
+    return utimensat(AT_FDCWD, item.path.fileSystemRepresentation, times, AT_SYMLINK_NOFOLLOW) ? errno : 0;
 }
 
 static bool valid_path(NSString *path) {
@@ -288,6 +314,7 @@ static int disk_entries(NSArray<NSDictionary *> *records, bool hfs, NSString *vo
                 return EINVAL;
             }
             files[path] = item;
+            item.modified = file_time(fields[@"Modified"]);
         }
         uint64_t bytes = 0;
         if (!S_ISDIR(item.mode) && !number(fields[@"Size"], &bytes)) {
@@ -364,6 +391,10 @@ static int disk_entries(NSArray<NSDictionary *> *records, bool hfs, NSString *vo
             item.path = nil;
         } else if (hfs && [name hasPrefix:@"[HFS+ Private Data]/"] && !aliases[name]) {
             return ENOTSUP;
+        } else if (hfs && ([name isEqual:@".journal"] || [name isEqual:@".journal_info_block"]) &&
+                   S_ISREG(item.mode) && !(item.mode & ALLPERMS)) {
+            item.path = nil;
+            item.discard = true;
         }
         NSString *parent = name.stringByDeletingLastPathComponent;
         if (parent.length && !S_ISDIR(files[parent].mode)) {
@@ -378,6 +409,11 @@ static int disk_entries(NSArray<NSDictionary *> *records, bool hfs, NSString *vo
         if (item.attribute) {
             DiskEntry *owner = files[item.path];
             if (item.path.length && !owner.path) {
+                if (hfs && owner) {
+                    item.path = nil;
+                    item.discard = true;
+                    continue;
+                }
                 return EINVAL;
             }
             if (owner) {
@@ -455,6 +491,16 @@ static int unpack(FILE *reader, NSArray<DiskEntry *> *entries, NSString *volume)
     const size_t capacity = 128 * 1024;
     NSMutableData *buffer = [NSMutableData dataWithLength:capacity * 2];
     for (DiskEntry *item in entries) {
+        if (item.discard) {
+            for (uint64_t left = item.size; left;) {
+                size_t count = MIN(left, capacity);
+                if (fread(buffer.mutableBytes, 1, count, reader) != count) {
+                    return EIO;
+                }
+                left -= count;
+            }
+            continue;
+        }
         if (!item.path || S_ISDIR(item.mode) || (item.alias && !item.attribute)) {
             continue;
         }
@@ -498,35 +544,46 @@ static int unpack(FILE *reader, NSArray<DiskEntry *> *entries, NSString *volume)
         }
     }
     for (DiskEntry *item in entries) {
-        if (!item.path) {
+        if (!item.path || !item.attribute) {
             continue;
         }
         const char *path = item.path.fileSystemRepresentation;
-        if (item.attribute) {
-            const char *name = item.attribute.UTF8String;
-            if (item.alias) {
-                NSMutableData *check = [NSMutableData dataWithLength:item.size];
-                ssize_t size = getxattr(path, name, check.mutableBytes, check.length, 0, XATTR_NOFOLLOW);
-                if (size < 0) {
-                    return errno;
-                }
-                if ((uint64_t)size != item.size || ![check isEqual:item.value]) {
-                    return EIO;
-                }
-            } else if (setxattr(path, name, item.value.bytes, item.size, 0, XATTR_NOFOLLOW)) {
+        const char *name = item.attribute.UTF8String;
+        if (item.alias) {
+            NSMutableData *check = [NSMutableData dataWithLength:item.size];
+            ssize_t size = getxattr(path, name, check.mutableBytes, check.length, 0, XATTR_NOFOLLOW);
+            if (size < 0) {
                 return errno;
             }
-        } else if (!item.link && !S_ISDIR(item.mode) &&
-                   fchmodat(AT_FDCWD, path, item.mode & ALLPERMS, AT_SYMLINK_NOFOLLOW)) {
+            if ((uint64_t)size != item.size || ![check isEqual:item.value]) {
+                return EIO;
+            }
+        } else if (setxattr(path, name, item.value.bytes, item.size, 0, XATTR_NOFOLLOW)) {
+            return errno;
+        }
+    }
+    for (DiskEntry *item in entries) {
+        if (item.path && !item.attribute && !item.link && !S_ISDIR(item.mode) &&
+            fchmodat(AT_FDCWD, item.path.fileSystemRepresentation, item.mode & ALLPERMS, AT_SYMLINK_NOFOLLOW)) {
             return errno;
         }
     }
     if (chmod(volume.fileSystemRepresentation, 0755)) {
         return errno;
     }
+    for (DiskEntry *item in entries) {
+        int code = item.path && !item.attribute && !item.link && !S_ISDIR(item.mode) ? set_time(item) : 0;
+        if (code) {
+            return code;
+        }
+    }
     for (DiskEntry *item in directories.reverseObjectEnumerator) {
         if (chmod(item.path.fileSystemRepresentation, item.mode & ALLPERMS)) {
             return errno;
+        }
+        int code = set_time(item);
+        if (code) {
+            return code;
         }
     }
     return 0;

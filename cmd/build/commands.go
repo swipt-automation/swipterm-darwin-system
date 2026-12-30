@@ -599,6 +599,33 @@ var commands = []pkg{
 		ship: []string{"usr/libexec/storaged", "System/Library/LaunchDaemons/io.swipt.storaged.plist"},
 	},
 	{
+		// Apple publishes no source of hdiutil. The file system of an image is written as the runtime writes volumes.
+		name: "hdiutil",
+		grafts: []graft{
+			{source: gitSource("SwiptermKit-apfs", "https://github.com/swipt-automation/SwiptermKit.git",
+				"596f5aed03413f7181f45a24e519e933418f220c", "Darwin/apfs"), path: "Darwin/apfs", target: "apfs"},
+			{source: appleSource("hfs-715.120.4"), path: "core/UCStringCompareData.h", target: "UCStringCompareData.h"},
+		},
+		build: func(b *builder, directory string, root string) error {
+			frameworks := b.system("frameworks")
+			sources := []string{
+				"-Wno-multichar", "-I.", "-iquote", frameworks, "image.m", "partition.m", "hfs.m", "apfs.m", "write.m",
+				"apfs_btree.o", "apfs_cache.o", "apfs_container.o", "apfs_fs.o", "apfs_op.o", "apfs_spaceman.o",
+				"apfs_stream.o", "apfs_unicode.o", "-framework", "Foundation", "-lcompression", "-lbz2", "-lz",
+			}
+			var library []string
+			for _, name := range []string{"btree", "cache", "container", "fs", "op", "spaceman", "stream", "unicode"} {
+				library = append(library, "apfs/apfs_"+name+".c")
+			}
+			return steps(
+				compileObjects([]string{"-std=gnu2x", "-I."}, library...),
+				compileArchiver("usr/bin/hdiutil", slices.Concat(ownSource, []string{"-fobjc-arc", "hdiutil.m"}, sources)...),
+				compile("usr/libexec/swipterm-diskimage", slices.Concat(ownSource, []string{"-fobjc-arc", "tool.m"}, sources)...),
+			)(b, directory, root)
+		},
+		ship: []string{"usr/bin/hdiutil", "usr/libexec/swipterm-diskimage"},
+	},
+	{
 		// Apple publishes no source of launchctl; this one asks the launchd of the container.
 		name: "launchctl",
 		build: func(b *builder, directory string, root string) error {

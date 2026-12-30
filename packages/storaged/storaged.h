@@ -56,8 +56,15 @@ NSData *file_digest(NSString *path, digest_algorithm algorithm, NSError **error)
 NSData *data_digest(NSData *data);
 NSString *hex_string(NSData *data);
 
+// A connection to storaged, which keeps the images attached that it attached as managed.
+@interface StorageClient : NSObject
+@property pid_t pid;
+@property bool closed;
+@end
+
 bool images_start(NSError **error);
-id image_request(NSDictionary *request, uid_t uid, pid_t pid, NSError **error);
+id image_request(NSDictionary *request, uid_t uid, StorageClient *client, NSError **error);
+void images_close(StorageClient *client);
 int image_extract(NSString *source, NSString *volume, NSError **error);
 id image_mount(NSString *source, NSString *volume, NSDictionary *component, uid_t uid, NSError **error);
 bool image_attached(NSString *source);
