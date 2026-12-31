@@ -11,7 +11,8 @@ let package = Package(
     targets: [
         .binaryTarget(
             name: "LibSwiptermDarwinSystem",
-            path: "Frameworks/LibSwiptermDarwinSystem.xcframework"
+            url: "https://github.com/swipt-automation/swipterm-darwin-system/releases/download/binary.6b449734a8b2/LibSwiptermDarwinSystem.xcframework.zip",
+            checksum: "4a4bc0f62f30f99762fe4b6f03798f3f6093f1ed16fae99147937187b813845c"
         ),
         .target(
             name: "SwiptermDarwinSystem",
