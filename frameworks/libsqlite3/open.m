@@ -57,8 +57,14 @@ SWIPTERM_EXPORT int sqlite3_open16(const void *filename, sqlite3 **database) {
             *database = nullptr;
             return SQLITE_CANTOPEN;
         }
+        NSMutableData *name = [NSMutableData dataWithLength:(path.length + 1) * sizeof(unichar)];
+        if (!name) {
+            *database = nullptr;
+            return SQLITE_NOMEM;
+        }
+        [path getCharacters:name.mutableBytes range:NSMakeRange(0, path.length)];
         void *creation = swipterm_creation_begin(path.UTF8String);
-        int result = host_open16([path cStringUsingEncoding:NSUTF16LittleEndianStringEncoding], database);
+        int result = host_open16(name.bytes, database);
         swipterm_creation_end(creation);
         return result;
     }
