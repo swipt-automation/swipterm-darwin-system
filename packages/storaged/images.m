@@ -1,5 +1,6 @@
 #import "storaged.h"
 #import "swipterm.h"
+#include <bitstring.h>
 #include <crt_externs.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -15,8 +16,11 @@
 static NSMutableDictionary *images;
 
 // The runtime numbers its own mounts from 0x01000010.
-static const dev_t device_base = 0x01008000;
-static const dev_t device_limit = 0x01010000;
+enum : dev_t {
+    device_base = 0x01008000,
+    device_limit = 0x01010000,
+    device_count = device_limit - device_base,
+};
 static dev_t next_device = device_base;
 
 @interface DiskImage : NSObject
@@ -203,32 +207,28 @@ bool image_attached(NSString *source) {
     }
 }
 
-static bool device_in_use(dev_t device) {
-    for (DiskImage *image in images.allValues) {
-        if (image.device == device) {
-            return true;
-        }
+static DiskImage *attach(NSString *source, NSString *volume, uid_t owner, NSError **error) {
+    bitstr_t bit_decl(used, device_count) = {};
+    for (DiskImage *image in images.objectEnumerator) {
+        dev_t device = image.device;
+        bit_set(used, device - device_base);
     }
-    return false;
-}
-
-static DiskImage *attach(NSString *source, NSString *volume, uid_t owner) {
-    dev_t device = next_device;
-    for (dev_t attempt = 0; attempt < device_limit - device_base; ++attempt) {
-        device = next_device++;
+    for (dev_t attempt = 0; attempt < device_count; ++attempt) {
+        dev_t device = next_device++;
         if (next_device >= device_limit) {
             next_device = device_base;
         }
-        if (!device_in_use(device)) {
-            break;
+        if (bit_test(used, device - device_base)) {
+            continue;
         }
+        DiskImage *image = [DiskImage new];
+        image.source = source;
+        image.volume = volume;
+        image.owner = owner;
+        image.device = device;
+        return image;
     }
-    DiskImage *image = [DiskImage new];
-    image.source = source;
-    image.volume = volume;
-    image.owner = owner;
-    image.device = device;
-    return image;
+    return failure(error, ENOSPC);
 }
 
 static id mount_image(DiskImage *image, NSString *path, int flags, NSError **error) {
@@ -251,7 +251,10 @@ id image_mount(NSString *source, NSString *volume, NSDictionary *component, uid_
             return current;
         }
         if (!image) {
-            image = attach(source, volume, uid);
+            image = attach(source, volume, uid, error);
+            if (!image) {
+                return nil;
+            }
             image.component = component;
         }
         NSString *path = [NSString stringWithFormat:@"%@/%@-v%@.%@", CRYPTEX_MOUNTS, component[@"bundle"],
@@ -283,6 +286,10 @@ static DiskImage *attach_file(NSString *source, uid_t uid, bool writable, NSErro
         return failure(error, code);
     }
     NSString *volume = [IMAGE_STATE stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    DiskImage *image = attach(source, volume, uid, error);
+    if (!image) {
+        return nil;
+    }
     NSString *report = [volume stringByAppendingPathExtension:@"plist"];
     code = image_tool("probe", source, report);
     NSDictionary *information = code ? nil : [NSDictionary dictionaryWithContentsOfFile:report];
@@ -306,7 +313,6 @@ static DiskImage *attach_file(NSString *source, uid_t uid, bool writable, NSErro
     if (code) {
         return *error ? nil : failure(error, code);
     }
-    DiskImage *image = attach(source, volume, uid);
     image.temporary = true;
     image.writable = writable;
     image.information = information;
